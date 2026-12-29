@@ -2,8 +2,10 @@ import { useMemo, useRef, useState } from 'react'
 import {
   Check,
   CheckCheck,
+  Download,
   Edit3,
   EyeOff,
+  FileText,
   Flag,
   Lock,
   MoreHorizontal,
@@ -67,6 +69,8 @@ export function MessageBubble({
   const geo = message.media_type === 'location' ? parseGeo(message.body) : null
   const canEdit = isMine && !message.is_deleted && Date.now() - new Date(message.created_at).getTime() < 15 * 60 * 1000
   const imageUrl = message.media_type === 'image' && message.media_url ? getMediaUrl(message.media_url) : null
+  const videoUrl = message.media_type === 'video' && message.media_url ? getMediaUrl(message.media_url) : null
+  const documentUrl = message.media_type === 'document' && message.media_url ? getMediaUrl(message.media_url) : null
   const audioUrl = message.media_type === 'audio' && message.media_url ? getMediaUrl(message.media_url) : null
 
   const groupedReactions = useMemo(() => {
@@ -201,11 +205,15 @@ export function MessageBubble({
                 ? 'This message was deleted'
                 : replyTo.media_type === 'image'
                   ? '📷 Photo'
-                  : replyTo.media_type === 'audio'
-                    ? '🎤 Voice note'
-                    : replyTo.media_type === 'location'
-                      ? '📍 Location'
-                      : replyTo.body}
+                  : replyTo.media_type === 'video'
+                    ? '🎬 Video'
+                    : replyTo.media_type === 'document'
+                      ? `📄 ${replyTo.body || 'Document'}`
+                      : replyTo.media_type === 'audio'
+                        ? '🎤 Voice note'
+                        : replyTo.media_type === 'location'
+                          ? '📍 Location'
+                          : replyTo.body}
             </div>
           </button>
         )}
@@ -261,6 +269,44 @@ export function MessageBubble({
               </span>
             )}
           </button>
+        ) : videoUrl ? (
+          <div className="mb-1.5 overflow-hidden rounded-xl">
+            <video
+              src={videoUrl}
+              controls
+              playsInline
+              className="max-h-72 w-full rounded-xl bg-black object-cover"
+            />
+          </div>
+        ) : documentUrl ? (
+          <a
+            href={documentUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            download
+            className={cn(
+              'mb-1.5 flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition',
+              isMine ? 'border-white/25 bg-white/10 hover:bg-white/20' : 'border-theme surface-2 hover-theme',
+            )}
+          >
+            <span
+              className={cn(
+                'flex h-9 w-9 shrink-0 items-center justify-center rounded-full',
+                isMine ? 'bg-white/20' : 'bg-violet-500/15 text-violet-400',
+              )}
+            >
+              <FileText className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold">
+                {message.body || 'Document'}
+              </span>
+              <span className={cn('block text-[11px]', isMine ? 'text-violet-100/80' : 'text-muted')}>
+                Tap to open
+              </span>
+            </span>
+            <Download className="h-4 w-4 shrink-0 opacity-80" />
+          </a>
         ) : audioUrl ? (
           <div className="mb-1">
             <AudioPlayer src={audioUrl} isMine={isMine} />
@@ -272,7 +318,7 @@ export function MessageBubble({
         ) : null}
 
         {/* Text body */}
-        {!geo && message.body && (
+        {!geo && !documentUrl && message.body && (
           <p className="whitespace-pre-wrap break-words">{renderFormattedText(message.body)}</p>
         )}
 

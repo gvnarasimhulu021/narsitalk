@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Ban,
-  Info,
   Loader2,
   MessageSquareDashed,
   Phone,
@@ -13,6 +12,7 @@ import {
   X,
 } from 'lucide-react'
 import type { ConversationSummary, Message } from '../../lib/types'
+import { supabase } from '../../lib/supabase'
 import { displayName, formatLastSeen, isPersonalNote } from '../../lib/utils'
 import { useApp } from '../../context/AppContext'
 import { useCall } from '../../context/CallContext'
@@ -46,6 +46,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
     deleteMessage,
     sendTyping,
     unblockUser,
+    upsertRealtimeMessage,
   } = useApp()
   const { startCall } = useCall()
   const conv = summary.conversation
@@ -73,6 +74,46 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
     setSearchText('')
   }, [conv.id])
 
+  // Live real-time messages for the active conversation (INSERT + UPDATE, deduplicated by id)
+  useEffect(() => {
+    const convId = conv.id
+    const channel = supabase
+      .channel(`active-messages:${convId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'messages',
+          filter: `conversation_id=eq.${convId}`,
+        },
+        (payload) => {
+          upsertRealtimeMessage(payload.new as Message, convId)
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'messages',
+          filter: `conversation_id=eq.${convId}`,
+        },
+        (payload) => {
+          upsertRealtimeMessage(payload.new as Message, convId)
+        },
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [conv.id, upsertRealtimeMessage])
+
+  const lastMessageKey = messages.length
+    ? `${messages[messages.length - 1].id}:${messages[messages.length - 1].created_at}`
+    : ''
+
   useEffect(() => {
     if (initialHighlight && messages.some((m) => m.id === initialHighlight)) {
       window.setTimeout(() => jumpTo(initialHighlight), 250)
@@ -80,7 +121,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
       bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages.length, conv.id, initialHighlight])
+  }, [lastMessageKey, conv.id, initialHighlight])
 
   const typingUsers = useMemo(() => {
     const map = typingByConversation[conv.id] || {}
@@ -182,14 +223,6 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
             aria-label="Search in chat"
           >
             <Search className="h-5 w-5" />
-          </button>
-          <button
-            onClick={() => setInfoOpen(true)}
-            className="rounded-full p-2 text-muted transition hover-theme hover:text-violet-400"
-            title="Chat info"
-            aria-label="Chat info"
-          >
-            <Info className="h-5 w-5" />
           </button>
         </div>
       </header>

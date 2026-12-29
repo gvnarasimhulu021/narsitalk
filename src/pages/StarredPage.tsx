@@ -69,11 +69,15 @@ export function StarredPage() {
                     <p className="mt-1.5 whitespace-pre-wrap break-words text-sm text-main">
                       {m.is_deleted
                         ? 'This message was deleted'
-                        : m.media_type === 'audio'
-                          ? '🎤 Voice note'
-                          : m.media_type === 'location'
-                            ? '📍 Location'
-                            : renderFormattedText(m.body)}
+                        : m.media_type === 'video'
+                          ? '🎬 Video'
+                          : m.media_type === 'document'
+                            ? `📄 ${m.body || 'Document'}`
+                            : m.media_type === 'audio'
+                              ? '🎤 Voice note'
+                              : m.media_type === 'location'
+                                ? '📍 Location'
+                                : renderFormattedText(m.body)}
                     </p>
                   </button>
                   <button

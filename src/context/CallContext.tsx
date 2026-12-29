@@ -66,6 +66,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [call, setCall] = useState<ActiveCall | null>(null)
   const [localStream, setLocalStream] = useState<MediaStream | null>(null)
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null)
+  const [remoteProfileName, setRemoteProfileName] = useState<string | null>(null)
 
   const callRef = useRef<ActiveCall | null>(null)
   const pcRef = useRef<RTCPeerConnection | null>(null)
@@ -138,7 +139,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const cleanup = useCallback(() => {
+  const stopMedia = useCallback(() => {
     clearTimers()
     localRef.current?.getTracks().forEach((t) => t.stop())
     localRef.current = null
@@ -153,13 +154,55 @@ export function CallProvider({ children }: { children: ReactNode }) {
     offerRef.current = null
     setLocalStream(null)
     setRemoteStream(null)
+  }, [clearTimers])
+
+  const cleanup = useCallback(() => {
+    stopMedia()
     updateCall(null)
-  }, [clearTimers, updateCall])
+    setRemoteProfileName(null)
+  }, [stopMedia, updateCall])
+
+  const recordCallLog = useCallback(
+    (
+      current: ActiveCall,
+      status: 'completed' | 'missed' | 'declined' | 'busy' | 'no_answer',
+      durationSeconds: number,
+    ) => {
+      // Caller records a single shared row visible in both users' call history
+      if (current.direction !== 'outgoing' || !me) return
+      void supabase.from('call_logs').insert({
+        caller_id: me,
+        callee_id: current.remoteUserId,
+        call_type: current.callType,
+        status,
+        duration_seconds: Math.max(0, Math.round(durationSeconds)),
+      })
+    },
+    [me],
+  )
+
+  const statusFromReason = (
+    reason: string | undefined,
+    durationSeconds: number,
+  ): 'completed' | 'missed' | 'declined' | 'busy' | 'no_answer' => {
+    if (reason === 'declined') return 'declined'
+    if (reason === 'busy') return 'busy'
+    if (reason === 'No answer') return 'no_answer'
+    return durationSeconds > 0 ? 'completed' : 'missed'
+  }
 
   const endCall = useCallback(
     (reason?: string) => {
       const current = callRef.current
       if (current) {
+        recordCallLog(current, statusFromReason(reason, current.elapsed), current.elapsed)
+        // Broadcast both events for compatibility with all signaling listeners
+        void signal(current.remoteUserId, {
+          type: 'end_call',
+          callId: current.callId,
+          callType: current.callType,
+          reason,
+        })
         void signal(current.remoteUserId, {
           type: 'CALL_END',
           callId: current.callId,
@@ -167,10 +210,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
           reason,
         })
       }
-      cleanup()
+      stopMedia()
+      updateCall(current ? { status: 'ended' } : null)
+      if (current) {
+        window.setTimeout(() => {
+          if (callRef.current?.callId === current.callId && callRef.current.status === 'ended') {
+            updateCall(null)
+            setRemoteProfileName(null)
+          }
+        }, 450)
+      }
       if (reason) notify(reason, 'info')
     },
-    [signal, cleanup, notify],
+    [signal, stopMedia, updateCall, notify, recordCallLog],
   )
 
   const createPeer = useCallback(
@@ -275,6 +327,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
           startedAt: null,
           elapsed: 0,
         })
+        await signal(remoteUserId, {
+          type: 'incoming_call',
+          callId,
+          callType,
+          callerName: profile?.display_name || profile?.email?.split('@')[0] || 'NarsiTalk user',
+        })
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
         await signal(remoteUserId, {
@@ -292,7 +350,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         notify('Could not access microphone or camera', 'error')
       }
     },
-    [buildLocalMedia, createPeer, updateCall, signal, endCall, cleanup, notify],
+    [buildLocalMedia, createPeer, updateCall, signal, endCall, cleanup, notify, profile],
   )
 
   const acceptCall = useCallback(async () => {
@@ -322,6 +380,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const rejectCall = useCallback(() => {
     const current = callRef.current
     if (!current) return
+    void signal(current.remoteUserId, {
+      type: 'end_call',
+      callId: current.callId,
+      callType: current.callType,
+      reason: 'declined',
+    })
     void signal(current.remoteUserId, {
       type: 'CALL_REJECT',
       callId: current.callId,
@@ -439,6 +503,34 @@ export function CallProvider({ children }: { children: ReactNode }) {
     inboundChannel.current = channel
 
     channel
+      .on('broadcast', { event: 'incoming_call' }, ({ payload }) => {
+        const sig = payload as CallSignal
+        if (sig.from === me || !sig.callId) return
+        const current = callRef.current
+        if (current && current.callId === sig.callId) return
+        if (current) {
+          void signal(sig.from, {
+            type: 'CALL_REJECT',
+            callId: sig.callId,
+            callType: sig.callType,
+            reason: 'busy',
+          })
+          return
+        }
+        if (sig.callerName) setRemoteProfileName(sig.callerName)
+        updateCall({
+          status: 'incoming',
+          callType: sig.callType,
+          callId: sig.callId,
+          remoteUserId: sig.from,
+          direction: 'incoming',
+          muted: false,
+          cameraOn: sig.callType === 'video',
+          facingMode: 'user',
+          startedAt: null,
+          elapsed: 0,
+        })
+      })
       .on('broadcast', { event: 'CALL_OFFER' }, ({ payload }) => {
         const sig = payload as CallSignal
         if (sig.from === me || !sig.callId) return
@@ -518,6 +610,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         const sig = payload as CallSignal
         const current = callRef.current
         if (!current || current.remoteUserId !== sig?.from || current.callId !== sig?.callId) return
+        recordCallLog(current, sig.reason === 'busy' ? 'busy' : 'declined', current.elapsed)
         cleanup()
         notify(sig.reason === 'busy' ? 'User is busy' : 'Call declined', 'info')
       })
@@ -526,9 +619,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
         const current = callRef.current
         if (!current || current.remoteUserId !== sig?.from || current.callId !== sig?.callId) return
         const wasActive = current.status === 'active'
+        recordCallLog(current, statusFromReason(sig.reason, current.elapsed), current.elapsed)
         cleanup()
         notify('Call ended', 'info')
         if (wasActive && sig.reason === 'No answer') notify('No answer', 'info')
+      })
+      .on('broadcast', { event: 'end_call' }, ({ payload }) => {
+        const sig = payload as CallSignal
+        const current = callRef.current
+        if (!current || current.remoteUserId !== sig?.from || current.callId !== sig?.callId) return
+        recordCallLog(current, statusFromReason(sig.reason, current.elapsed), current.elapsed)
+        cleanup()
+        notify(sig.reason === 'declined' ? 'Call declined' : 'Call ended', 'info')
       })
       .subscribe()
 
@@ -539,15 +641,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       outbound.forEach((ch) => supabase.removeChannel(ch))
       outbound.clear()
     }
-  }, [me, cleanup, flushIce, signal, updateCall, startDuration, notify])
+  }, [me, cleanup, flushIce, signal, updateCall, startDuration, notify, recordCallLog])
 
   // Resolve caller profile for display
-  const [remoteProfileName, setRemoteProfileName] = useState<string | null>(null)
   useEffect(() => {
-    if (!call?.remoteUserId) {
-      setRemoteProfileName(null)
-      return
-    }
+    if (!call?.remoteUserId) return
     void getProfile(call.remoteUserId).then((p) => {
       setRemoteProfileName(p?.display_name || p?.email?.split('@')[0] || 'Unknown caller')
     })

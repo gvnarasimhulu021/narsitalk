@@ -5,8 +5,9 @@ import {
   Clock,
   Loader2,
   Lock,
-  LogOut,
+  MessageCircle,
   Moon,
+  Phone,
   Plus,
   Search,
   Settings,
@@ -18,14 +19,16 @@ import {
   X,
 } from 'lucide-react'
 import type { Profile } from '../../lib/types'
+import { supabase } from '../../lib/supabase'
 import { useApp } from '../../context/AppContext'
 import { useAuth } from '../../context/AuthContext'
 import { useTheme } from '../../context/ThemeContext'
 import { cn, displayName, formatLastSeen, formatListTime, isPersonalNote } from '../../lib/utils'
-import { AppLogo } from '../common/AppLogo'
 import { Avatar } from '../common/Avatar'
 import { Modal } from '../common/Modal'
 import { PinModal } from '../common/PinModal'
+import { ProfileModal } from '../common/ProfileModal'
+import { CallHistory } from '../call/CallHistory'
 
 interface ChatListProps {
   activeId: string | null
@@ -52,13 +55,16 @@ export function ChatList({
     startChatWithProfile,
     openPersonalNote,
     searchContacts,
+    refreshChats,
     notify,
   } = useApp()
-  const { profile, isAdmin, signOut } = useAuth()
+  const { profile, isAdmin } = useAuth()
   const { theme, toggleTheme } = useTheme()
 
   const [search, setSearch] = useState('')
   const [tab, setTab] = useState<'all' | 'unread'>('all')
+  const [bottomTab, setBottomTab] = useState<'chats' | 'calls'>('chats')
+  const [profileOpen, setProfileOpen] = useState(false)
   const [newChatOpen, setNewChatOpen] = useState(false)
   const [directInput, setDirectInput] = useState('')
   const [contacts, setContacts] = useState<Profile[]>([])
@@ -103,6 +109,36 @@ export function ChatList({
       window.clearTimeout(timer)
     }
   }, [directInput, newChatOpen, searchContacts])
+
+  // Live chat list updates: new conversations, membership changes, latest previews
+  useEffect(() => {
+    if (!profile?.id) return
+    let timer: number | null = null
+    const schedule = () => {
+      if (timer) window.clearTimeout(timer)
+      timer = window.setTimeout(() => void refreshChats(), 180)
+    }
+    const channel = supabase
+      .channel(`chat-list-sync:${profile.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, schedule)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'conversation_members',
+          filter: `user_id=eq.${profile.id}`,
+        },
+        schedule,
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, schedule)
+      .subscribe()
+
+    return () => {
+      if (timer) window.clearTimeout(timer)
+      supabase.removeChannel(channel)
+    }
+  }, [profile?.id, refreshChats])
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -169,10 +205,18 @@ export function ChatList({
   }
 
   return (
-    <aside className="surface flex h-full w-full flex-col border-r md:w-[30%] md:min-w-[320px] md:max-w-[420px]">
-      {/* Top bar */}
+    <aside className="surface flex h-full w-full flex-col border-r pb-16 md:w-[30%] md:min-w-[320px] md:max-w-[420px]">
+      {/* Top bar: user avatar button + NarsiTalk (no chat bubble logo) */}
       <div className="flex items-center justify-between px-3.5 pb-2 pt-3.5">
-        <AppLogo size="sm" />
+        <button
+          onClick={() => setProfileOpen(true)}
+          className="flex items-center gap-2.5 text-left"
+          title="Your profile"
+          aria-label="Open profile"
+        >
+          <Avatar size="sm" profile={profile} showOnline />
+          <span className="text-lg font-bold tracking-tight text-gradient-purple">NarsiTalk</span>
+        </button>
         <div className="flex items-center gap-0.5">
           <button
             onClick={toggleTheme}
@@ -203,119 +247,136 @@ export function ChatList({
         </div>
       </div>
 
-      {/* Search */}
-      <div className="px-3.5 pb-2">
-        <div className="flex items-center gap-2 rounded-xl border border-theme surface-2 px-3 py-2">
-          <Search className="h-4 w-4 shrink-0 text-muted" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search chats…"
-            className="min-w-0 flex-1 bg-transparent text-sm text-main outline-none placeholder:text-muted"
-          />
-          {search && (
-            <button onClick={() => setSearch('')} className="text-muted hover:text-main">
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex border-b border-theme px-3.5">
-        {(['all', 'unread'] as const).map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={cn(
-              'relative px-4 py-2.5 text-xs font-semibold capitalize transition',
-              tab === t ? 'text-violet-400' : 'text-muted hover:text-main',
-            )}
-          >
-            {t === 'all' ? 'All chats' : 'Unread'}
-            {t === 'unread' && totalUnread > 0 && (
-              <span className="ml-1.5 rounded-full bg-gradient-purple px-1.5 py-0.5 text-[10px] text-white">
-                {totalUnread}
-              </span>
-            )}
-            {tab === t && (
-              <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-gradient-purple" />
-            )}
-          </button>
-        ))}
-      </div>
-
-      {/* Chat rows */}
-      <div className="scrollbar-thin flex-1 overflow-y-auto py-1.5">
-        {lockedChats.length > 0 && !search && tab === 'all' && (
-          <div className="mb-1">
-            <button
-              onClick={toggleFolder}
-              className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover-theme"
-            >
-              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-500/20 text-violet-400">
-                <Lock className="h-5 w-5" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-semibold text-main">Locked Chats</span>
-                <span className="block text-[11px] text-muted">
-                  {lockedChats.length} chat{lockedChats.length === 1 ? '' : 's'} · PIN protected
-                </span>
-              </span>
-              {lockedFolderUnlocked ? (
-                <ChevronDown className="h-4 w-4 text-muted" />
-              ) : (
-                <ChevronRight className="h-4 w-4 text-muted" />
-              )}
-            </button>
-            {lockedFolderUnlocked && folderExpanded && (
-              <div className="border-l-2 border-violet-500/40 pl-1 animate-fade-in">
-                {lockedChats.map((s) => (
-                  <ChatRow key={s.conversation.id} summary={s} active={activeId === s.conversation.id} onClick={() => onSelect(s.conversation.id)} />
-                ))}
-                <button
-                  onClick={() => {
-                    relockLockedFolder()
-                    setFolderExpanded(false)
-                    notify('Locked Chats folder closed', 'info')
-                  }}
-                  className="ml-4 mt-1 flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-violet-400 hover-theme"
-                >
-                  <Lock className="h-3 w-3" /> Lock folder
+      {bottomTab === 'chats' ? (
+        <>
+          {/* Search */}
+          <div className="px-3.5 pb-2">
+            <div className="flex items-center gap-2 rounded-xl border border-theme surface-2 px-3 py-2">
+              <Search className="h-4 w-4 shrink-0 text-muted" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search chats…"
+                className="min-w-0 flex-1 bg-transparent text-sm text-main outline-none placeholder:text-muted"
+              />
+              {search && (
+                <button onClick={() => setSearch('')} className="text-muted hover:text-main">
+                  <X className="h-3.5 w-3.5" />
                 </button>
+              )}
+            </div>
+          </div>
+
+          {/* Tabs */}
+          <div className="flex border-b border-theme px-3.5">
+            {(['all', 'unread'] as const).map((t) => (
+              <button
+                key={t}
+                onClick={() => setTab(t)}
+                className={cn(
+                  'relative px-4 py-2.5 text-xs font-semibold capitalize transition',
+                  tab === t ? 'text-violet-400' : 'text-muted hover:text-main',
+                )}
+              >
+                {t === 'all' ? 'All chats' : 'Unread'}
+                {t === 'unread' && totalUnread > 0 && (
+                  <span className="ml-1.5 rounded-full bg-gradient-purple px-1.5 py-0.5 text-[10px] text-white">
+                    {totalUnread}
+                  </span>
+                )}
+                {tab === t && (
+                  <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-gradient-purple" />
+                )}
+              </button>
+            ))}
+          </div>
+
+          {/* Chat rows */}
+          <div className="scrollbar-thin flex-1 overflow-y-auto py-1.5">
+            {lockedChats.length > 0 && !search && tab === 'all' && (
+              <div className="mb-1">
+                <button
+                  onClick={toggleFolder}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover-theme"
+                >
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-500/20 text-violet-400">
+                    <Lock className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-main">Locked Chats</span>
+                    <span className="block text-[11px] text-muted">
+                      {lockedChats.length} chat{lockedChats.length === 1 ? '' : 's'} · PIN protected
+                    </span>
+                  </span>
+                  {lockedFolderUnlocked ? (
+                    <ChevronDown className="h-4 w-4 text-muted" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 text-muted" />
+                  )}
+                </button>
+                {lockedFolderUnlocked && folderExpanded && (
+                  <div className="border-l-2 border-violet-500/40 pl-1 animate-fade-in">
+                    {lockedChats.map((s) => (
+                      <ChatRow
+                        key={s.conversation.id}
+                        summary={s}
+                        active={activeId === s.conversation.id}
+                        onClick={() => onSelect(s.conversation.id)}
+                      />
+                    ))}
+                    <button
+                      onClick={() => {
+                        relockLockedFolder()
+                        setFolderExpanded(false)
+                        notify('Locked Chats folder closed', 'info')
+                      }}
+                      className="ml-4 mt-1 flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-violet-400 hover-theme"
+                    >
+                      <Lock className="h-3 w-3" /> Lock folder
+                    </button>
+                  </div>
+                )}
               </div>
             )}
-          </div>
-        )}
 
-        {normalChats.length === 0 && !(lockedChats.length > 0 && !search && tab === 'all') ? (
-          <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-            <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-400">
-              <UserPlus className="h-7 w-7" />
-            </div>
-            <p className="text-sm font-semibold text-main">No chats yet</p>
-            <p className="mt-1 text-xs text-muted">
-              Use the + button to start a chat with a phone number or email.
-            </p>
+            {normalChats.length === 0 && !(lockedChats.length > 0 && !search && tab === 'all') ? (
+              <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+                <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-400">
+                  <UserPlus className="h-7 w-7" />
+                </div>
+                <p className="text-sm font-semibold text-main">No chats yet</p>
+                <p className="mt-1 text-xs text-muted">
+                  Use the + button to start a chat with a phone number or email.
+                </p>
+              </div>
+            ) : (
+              normalChats.map((s) => (
+                <ChatRow
+                  key={s.conversation.id}
+                  summary={s}
+                  active={activeId === s.conversation.id}
+                  onClick={() => onSelect(s.conversation.id)}
+                />
+              ))
+            )}
           </div>
-        ) : (
-          normalChats.map((s) => (
-            <ChatRow
-              key={s.conversation.id}
-              summary={s}
-              active={activeId === s.conversation.id}
-              onClick={() => onSelect(s.conversation.id)}
-            />
-          ))
-        )}
-      </div>
+        </>
+      ) : (
+        <div className="flex items-center gap-2 border-b border-theme px-4 py-3">
+          <Phone className="h-4 w-4 text-violet-400" />
+          <h2 className="text-sm font-semibold text-main">Call History</h2>
+        </div>
+      )}
+      {bottomTab === 'calls' && <CallHistory />}
 
       {/* Bottom profile bar */}
-      <div className="flex items-center gap-2.5 border-t border-theme py-2.5 pl-20 pr-3.5">
+      <div className="flex items-center gap-2.5 border-t border-theme px-3.5 py-2.5">
         <Avatar size="sm" profile={profile} showOnline />
         <div className="min-w-0 flex-1">
           <p className="truncate text-xs font-semibold text-main">{displayName(profile)}</p>
-          <p className="truncate text-[10px] text-muted">{formatLastSeen(profile?.last_seen, Boolean(profile?.is_online))}</p>
+          <p className="truncate text-[10px] text-muted">
+            {formatLastSeen(profile?.last_seen, Boolean(profile?.is_online))}
+          </p>
         </div>
         <button
           onClick={onGoSettings}
@@ -325,25 +386,59 @@ export function ChatList({
         >
           <Settings className="h-4 w-4" />
         </button>
-        <button
-          onClick={() => void signOut()}
-          className="rounded-full p-2 text-muted transition hover-theme hover:text-rose-400"
-          title="Log out"
-          aria-label="Log out"
-        >
-          <LogOut className="h-4 w-4" />
-        </button>
       </div>
 
-      {/* Fixed new-chat FAB */}
+      {/* Fixed bottom navigation: Chats & Calls */}
+      <nav className="fixed inset-x-0 bottom-0 z-40 flex h-16 border-t border-theme surface md:inset-x-auto md:w-[30%] md:min-w-[320px] md:max-w-[420px]">
+        <button
+          onClick={() => setBottomTab('chats')}
+          className={cn(
+            'relative flex flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition',
+            bottomTab === 'chats' ? 'text-violet-400' : 'text-muted hover:text-main',
+          )}
+        >
+          <MessageCircle className="h-5 w-5" />
+          <span>Chats</span>
+          {bottomTab === 'chats' && (
+            <span className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-gradient-purple" />
+          )}
+        </button>
+        <button
+          onClick={() => setBottomTab('calls')}
+          className={cn(
+            'relative flex flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition',
+            bottomTab === 'calls' ? 'text-violet-400' : 'text-muted hover:text-main',
+          )}
+        >
+          <Phone className="h-5 w-5" />
+          <span>Calls</span>
+          {bottomTab === 'calls' && (
+            <span className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-gradient-purple" />
+          )}
+        </button>
+      </nav>
+
+      {/* Fixed bottom-right new-chat FAB above bottom nav */}
       <button
         onClick={() => setNewChatOpen(true)}
-        className="fixed bottom-6 left-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-[#7C3AED] text-white shadow-xl shadow-violet-950/50 transition hover:bg-[#8B5CF6] active:scale-95"
+        className={cn(
+          'fixed bottom-20 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-[#7C3AED] text-white shadow-xl shadow-violet-950/50 transition hover:bg-[#8B5CF6] active:scale-95',
+          activeId && 'md:hidden',
+        )}
         title="New chat"
         aria-label="New chat"
       >
         <Plus className="h-7 w-7" />
       </button>
+
+      <ProfileModal
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        onGoSettings={onGoSettings}
+        onGoStarred={onGoStarred}
+        onGoAdmin={onGoAdmin}
+        isAdmin={isAdmin}
+      />
 
       <Modal open={newChatOpen} onClose={closeNewChat} title="New chat">
         <div className="p-4 sm:p-5">
@@ -477,11 +572,15 @@ function ChatRow({
           : '🔒 Photo'
         : lastMessage.media_type === 'image'
           ? `📷 ${lastMessage.body || 'Photo'}`
-          : lastMessage.media_type === 'audio'
-            ? '🎤 Voice note'
-            : lastMessage.media_type === 'location'
-              ? '📍 Live location'
-              : `${!isNote && lastMessage.sender_id === member.user_id ? 'You: ' : ''}${lastMessage.body}`
+          : lastMessage.media_type === 'video'
+            ? '🎬 Video'
+            : lastMessage.media_type === 'document'
+              ? `📄 ${lastMessage.body || 'Document'}`
+              : lastMessage.media_type === 'audio'
+                ? '🎤 Voice note'
+                : lastMessage.media_type === 'location'
+                  ? '📍 Live location'
+                  : `${!isNote && lastMessage.sender_id === member.user_id ? 'You: ' : ''}${lastMessage.body}`
     : isNote
       ? 'Only you can see this'
       : 'No messages yet'

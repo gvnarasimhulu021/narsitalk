@@ -35,7 +35,7 @@ interface NewMessageInput {
   conversationId: string
   body?: string
   mediaPath?: string | null
-  mediaType?: 'image' | 'audio' | 'location' | null
+  mediaType?: 'image' | 'video' | 'audio' | 'document' | 'location' | null
   fileSizeBytes?: number
   isHd?: boolean
   isViewOnce?: boolean
@@ -59,6 +59,7 @@ interface AppValue {
   notify: (message: string, kind?: ToastItem['kind']) => void
   dismissToast: (id: string) => void
   selectConversation: (id: string | null) => void
+  upsertRealtimeMessage: (message: Message | null, conversationId: string, removed?: boolean) => void
   refreshChats: () => Promise<void>
   refreshStarred: () => Promise<void>
   sendMessage: (input: NewMessageInput) => Promise<Message | null>
@@ -379,6 +380,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [loadMessages, markRead],
   )
 
+  // Merge a Realtime INSERT/UPDATE/DELETE message into the active chat (deduplicated by id)
+  const upsertRealtimeMessage = useCallback(
+    (message: Message | null, conversationId: string, removed = false) => {
+      if (activeIdRef.current !== conversationId) return
+      if (!message || removed || isExpired(message)) {
+        if (message) {
+          setMessages((prev) => prev.filter((m) => m.id !== message.id))
+          setReactions((prev) => prev.filter((r) => r.message_id !== message.id))
+        }
+        return
+      }
+      setMessages((prev) => {
+        const idx = prev.findIndex((m) => m.id === message.id)
+        if (idx === -1) return [...prev, message]
+        if (JSON.stringify(prev[idx]) === JSON.stringify(message)) return prev
+        const next = [...prev]
+        next[idx] = message
+        return next
+      })
+      void markRead(conversationId)
+    },
+    [markRead],
+  )
+
   // Initial data load
   useEffect(() => {
     if (!me) return
@@ -406,32 +431,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         (payload) => {
           if (payload.eventType === 'DELETE') {
             const old = payload.old as Message
-            if (activeIdRef.current === old.conversation_id) {
-              setMessages((prev) => prev.filter((m) => m.id !== old.id))
-              setReactions((prev) => prev.filter((r) => r.message_id !== old.id))
-            }
+            upsertRealtimeMessage(old, old.conversation_id, true)
             scheduleRefreshChats()
             void refreshStarred()
             return
           }
           const msg = payload.new as Message
-          if (isExpired(msg)) {
-            if (activeIdRef.current === msg.conversation_id) {
-              setMessages((prev) => prev.filter((m) => m.id !== msg.id))
-            }
-            scheduleRefreshChats()
-            return
-          }
-          if (activeIdRef.current === msg.conversation_id) {
-            setMessages((prev) => {
-              const idx = prev.findIndex((m) => m.id === msg.id)
-              if (idx === -1) return [...prev, msg]
-              const next = [...prev]
-              next[idx] = msg
-              return next
-            })
-            if (activeIdRef.current === msg.conversation_id) void markRead(msg.conversation_id)
-          }
+          upsertRealtimeMessage(msg, msg.conversation_id, isExpired(msg))
           scheduleRefreshChats()
           void refreshStarred()
         },
@@ -488,7 +494,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (refreshTimer.current) window.clearTimeout(refreshTimer.current)
       if (reactionTimer.current) window.clearTimeout(reactionTimer.current)
     }
-  }, [me, cacheProfiles, scheduleRefreshChats, refreshStarred, refreshBlocked, markRead])
+  }, [me, cacheProfiles, scheduleRefreshChats, refreshStarred, refreshBlocked, upsertRealtimeMessage])
 
   // Typing indicator broadcast channel
   useEffect(() => {
@@ -1145,6 +1151,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     notify,
     dismissToast,
     selectConversation,
+    upsertRealtimeMessage,
     refreshChats,
     refreshStarred,
     sendMessage,

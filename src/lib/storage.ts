@@ -9,7 +9,7 @@ export function getMediaUrl(path: string | null | undefined): string | null {
 /** Uploads a file under <userId>/<kind>/<uuid>.<ext> and returns the storage path. */
 export async function uploadMedia(
   userId: string,
-  kind: 'images' | 'audio' | 'avatars',
+  kind: 'images' | 'videos' | 'documents' | 'audio' | 'avatars',
   file: Blob,
   extension: string,
   contentType?: string,

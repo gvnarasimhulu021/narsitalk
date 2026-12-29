@@ -38,7 +38,7 @@ export interface Message {
   reply_to_id: string | null
   body: string
   media_url: string | null
-  media_type: 'image' | 'audio' | 'location' | null
+  media_type: 'image' | 'video' | 'audio' | 'document' | 'location' | null
   file_size_bytes: number
   is_hd: boolean
   is_view_once: boolean
@@ -106,7 +106,14 @@ export type CallType = 'audio' | 'video'
 export type CallStatus = 'incoming' | 'ringing' | 'active' | 'ended'
 
 export interface CallSignalBase {
-  type: 'CALL_OFFER' | 'CALL_ANSWER' | 'ICE_CANDIDATE' | 'CALL_REJECT' | 'CALL_END'
+  type:
+    | 'CALL_OFFER'
+    | 'CALL_ANSWER'
+    | 'ICE_CANDIDATE'
+    | 'CALL_REJECT'
+    | 'CALL_END'
+    | 'incoming_call'
+    | 'end_call'
   callId: string
   from: string
   to: string
@@ -117,4 +124,5 @@ export interface CallSignal extends CallSignalBase {
   sdp?: RTCSessionDescriptionInit
   candidate?: RTCIceCandidateInit
   reason?: string
+  callerName?: string
 }

@@ -34,7 +34,8 @@ export function CallOverlay() {
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null)
 
   const peer = call?.remoteUserId ? profilesById[call.remoteUserId] : null
-  const name = remoteProfileName || peer?.display_name || peer?.email?.split('@')[0] || 'NarsiTalk user'
+  const name =
+    remoteProfileName || peer?.display_name || peer?.email?.split('@')[0] || 'NarsiTalk user'
 
   useEffect(() => {
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = remoteStream
@@ -45,7 +46,7 @@ export function CallOverlay() {
     if (localVideoRef.current) localVideoRef.current.srcObject = localStream
   }, [localStream, call?.status, call?.callType])
 
-  // Incoming ringtone (best effort, respects autoplay policies)
+  // Incoming ringtone (stops immediately when status changes to active/ended or overlay closes)
   useEffect(() => {
     if (call?.status !== 'incoming') return
     let ctx: AudioContext | null = null
@@ -83,9 +84,17 @@ export function CallOverlay() {
 
   const isVideo = call.callType === 'video' && call.status === 'active'
   const showVideoRemote = isVideo && Boolean(remoteStream?.getVideoTracks().length)
+  const statusText =
+    call.status === 'incoming'
+      ? 'Ringing...'
+      : call.status === 'ringing'
+        ? 'Calling...'
+        : call.status === 'ended'
+          ? 'Call ended'
+          : formatDuration(call.elapsed)
 
   return (
-    <div className="fixed inset-0 z-[90] flex flex-col bg-black/95 text-white backdrop-blur-xl animate-fade-in">
+    <div className="fixed inset-0 z-[100] flex flex-col bg-[#09090B] text-white animate-fade-in">
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
       {showVideoRemote ? (
@@ -105,16 +114,19 @@ export function CallOverlay() {
       <div className="relative z-10 flex items-center justify-between px-5 py-5">
         <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-violet-300">
           <Volume2 className="h-3.5 w-3.5" />
-          <span>NarsiTalk {call.callType === 'video' ? 'Video' : 'Voice'} Call</span>
+          <span>
+            {call.status === 'incoming' ? 'Incoming ' : ''}
+            {call.callType === 'video' ? 'Video' : 'Voice'} Call
+          </span>
         </div>
         {call.status === 'active' && (
           <span className="rounded-full border border-white/10 bg-black/40 px-3 py-1.5 font-mono text-xs">
-            {formatDuration(call.elapsed)}
+            {statusText}
           </span>
         )}
       </div>
 
-      {/* Center */}
+      {/* Caller / receiver identity and status */}
       <div className="relative z-10 flex flex-1 flex-col items-center justify-center px-6">
         {showVideoRemote ? (
           <div className="absolute bottom-28 right-4 h-36 w-24 overflow-hidden rounded-2xl border-2 border-violet-400/60 bg-[#120F1A] shadow-2xl sm:bottom-32 sm:right-8 sm:h-48 sm:w-32">
@@ -139,13 +151,7 @@ export function CallOverlay() {
               <Avatar size="xl" profile={peer} className="scale-125" />
             </div>
             <h2 className="mt-8 text-2xl font-bold">{name}</h2>
-            <p className="mt-2 text-sm text-violet-300">
-              {call.status === 'incoming'
-                ? `Incoming ${call.callType} call…`
-                : call.status === 'ringing'
-                  ? `Calling ${call.callType === 'video' ? 'with video' : ''}…`
-                  : `${call.callType === 'video' ? 'Video' : 'Voice'} call in progress · ${formatDuration(call.elapsed)}`}
-            </p>
+            <p className="mt-2 text-sm text-violet-300">{statusText}</p>
             {localStream && call.status === 'active' && call.callType === 'video' && (
               <div className="mt-8 h-40 w-28 overflow-hidden rounded-2xl border-2 border-violet-400/60 bg-[#120F1A] shadow-2xl">
                 <video ref={localVideoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
@@ -156,32 +162,26 @@ export function CallOverlay() {
       </div>
 
       {/* Controls */}
-      <div className="relative z-10 flex items-center justify-center gap-3 px-4 pb-8 pt-4 safe-bottom sm:gap-5">
+      <div className="relative z-10 flex flex-wrap items-center justify-center gap-3 px-4 pb-8 pt-4 safe-bottom sm:gap-5">
         {call.status === 'incoming' ? (
           <>
             <button
               onClick={rejectCall}
-              className="flex h-16 w-16 items-center justify-center rounded-full bg-rose-600 text-white shadow-xl transition hover:bg-rose-500"
-              aria-label="Decline call"
+              className="flex h-16 min-w-[130px] items-center justify-center gap-2 rounded-full bg-rose-600 px-6 text-sm font-semibold text-white shadow-xl transition hover:bg-rose-500"
+              aria-label="Decline"
             >
-              <PhoneOff className="h-7 w-7" />
+              <PhoneOff className="h-6 w-6" /> Decline
             </button>
             <button
               onClick={() => void acceptCall()}
-              className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xl transition hover:bg-emerald-400"
-              aria-label="Accept call"
+              className="flex h-16 min-w-[130px] items-center justify-center gap-2 rounded-full bg-emerald-500 px-6 text-sm font-semibold text-white shadow-xl transition hover:bg-emerald-400"
+              aria-label="Accept"
             >
-              <Phone className="h-7 w-7" />
+              <Phone className="h-6 w-6" /> Accept
             </button>
           </>
-        ) : call.status === 'ringing' ? (
-          <button
-            onClick={() => endCall()}
-            className="flex h-16 w-16 items-center justify-center rounded-full bg-rose-600 text-white shadow-xl transition hover:bg-rose-500"
-            aria-label="Cancel call"
-          >
-            <PhoneOff className="h-7 w-7" />
-          </button>
+        ) : call.status === 'ended' ? (
+          <p className="text-sm text-zinc-400">Call ended</p>
         ) : (
           <>
             <CallControl
@@ -191,30 +191,34 @@ export function CallOverlay() {
             >
               {call.muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
             </CallControl>
-            <CallControl
-              label={call.cameraOn ? 'Camera off' : 'Camera on'}
-              active={!call.cameraOn}
-              onClick={() => void toggleCamera()}
-            >
-              {call.cameraOn ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
-            </CallControl>
-            {call.callType === 'video' && (
+            {(call.callType === 'video' || call.status === 'active') && (
+              <CallControl
+                label={call.cameraOn ? 'Camera off' : 'Camera on'}
+                active={!call.cameraOn}
+                onClick={() => void toggleCamera()}
+              >
+                {call.cameraOn ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
+              </CallControl>
+            )}
+            {call.callType === 'video' && call.status === 'active' && (
               <CallControl label="Switch camera" onClick={() => void switchCamera()}>
                 <RefreshCcw className="h-5 w-5" />
               </CallControl>
             )}
-            <CallControl
-              label={call.callType === 'audio' ? 'Switch to video' : 'Switch to voice'}
-              onClick={() => void switchCallType()}
-            >
-              {call.callType === 'audio' ? <Video className="h-5 w-5" /> : <Phone className="h-5 w-5" />}
-            </CallControl>
+            {call.status === 'active' && (
+              <CallControl
+                label={call.callType === 'audio' ? 'Switch to video' : 'Switch to voice'}
+                onClick={() => void switchCallType()}
+              >
+                {call.callType === 'audio' ? <Video className="h-5 w-5" /> : <Phone className="h-5 w-5" />}
+              </CallControl>
+            )}
             <button
               onClick={() => endCall()}
-              className="flex h-14 w-14 items-center justify-center rounded-full bg-rose-600 text-white shadow-xl transition hover:bg-rose-500"
-              aria-label="End call"
+              className="flex h-16 min-w-[150px] items-center justify-center gap-2 rounded-full bg-rose-600 px-7 text-sm font-semibold text-white shadow-xl transition hover:bg-rose-500 active:scale-95"
+              aria-label="End Call"
             >
-              <PhoneOff className="h-6 w-6" />
+              <PhoneOff className="h-6 w-6" /> End Call
             </button>
           </>
         )}

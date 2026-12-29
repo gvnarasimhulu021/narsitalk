@@ -57,7 +57,7 @@ create table if not exists public.messages (
   reply_to_id uuid references public.messages (id) on delete set null,
   body text not null default '',
   media_url text,
-  media_type text check (media_type in (null, 'image', 'audio', 'location')),
+  media_type text check (media_type in (null, 'image', 'video', 'audio', 'document', 'location')),
   file_size_bytes bigint not null default 0,
   is_hd boolean not null default false,
   is_view_once boolean not null default false,
@@ -121,6 +121,26 @@ create table if not exists public.announcements (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.call_logs (
+  id uuid primary key default gen_random_uuid(),
+  caller_id uuid not null references public.profiles (id) on delete cascade,
+  callee_id uuid not null references public.profiles (id) on delete cascade,
+  call_type text not null check (call_type in ('audio', 'video')),
+  status text not null check (status in ('completed', 'missed', 'declined', 'busy', 'no_answer')),
+  duration_seconds integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
+-- Allow video/document media types on databases created with the older check
+do $$
+begin
+  if exists (select 1 from pg_constraint where conname = 'messages_media_type_check') then
+    alter table public.messages drop constraint messages_media_type_check;
+  end if;
+  alter table public.messages add constraint messages_media_type_check
+    check (media_type in (null, 'image', 'video', 'audio', 'document', 'location'));
+end $$;
+
 -- ----------------------------------------------------------------------------
 -- 2. Indexes & Realtime Replica Identity
 -- ----------------------------------------------------------------------------
@@ -133,6 +153,7 @@ create index if not exists idx_reactions_message on public.message_reactions (me
 create index if not exists idx_starred_user on public.starred_messages (user_id, created_at desc);
 create index if not exists idx_reports_status on public.reports (status, created_at desc);
 create index if not exists idx_announcements_active on public.announcements (is_active, created_at desc);
+create index if not exists idx_call_logs_created on public.call_logs (created_at desc);
 
 alter table public.messages replica identity full;
 alter table public.message_reactions replica identity full;
@@ -378,6 +399,7 @@ alter table public.starred_messages enable row level security;
 alter table public.blocked_users enable row level security;
 alter table public.reports enable row level security;
 alter table public.announcements enable row level security;
+alter table public.call_logs enable row level security;
 
 -- Helpers to drop policies if they exist (idempotent re-runs)
 create or replace function public.drop_policy_if_exists(p_table text, p_name text)
@@ -579,6 +601,16 @@ select public.drop_policy_if_exists('announcements', 'Admins delete announcement
 create policy "Admins delete announcements" on public.announcements for delete to authenticated
   using (public.is_admin());
 
+-- CALL LOGS
+select public.drop_policy_if_exists('call_logs', 'Participants read own call logs');
+create policy "Participants read own call logs"
+  on public.call_logs for select to authenticated
+  using (caller_id = auth.uid() or callee_id = auth.uid());
+select public.drop_policy_if_exists('call_logs', 'Participants create call logs');
+create policy "Participants create call logs"
+  on public.call_logs for insert to authenticated
+  with check ((caller_id = auth.uid() or callee_id = auth.uid()) and not public.is_user_banned(auth.uid()));
+
 -- ----------------------------------------------------------------------------
 -- 6. Supabase Realtime Publication
 -- ----------------------------------------------------------------------------
@@ -587,7 +619,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['messages', 'message_reactions', 'conversation_members', 'profiles', 'announcements']
+  foreach t in array array['messages', 'message_reactions', 'conversation_members', 'profiles', 'announcements', 'call_logs']
   loop
     if not exists (
       select 1 from pg_publication_tables

@@ -2,20 +2,19 @@ import { useEffect, useRef, useState } from 'react'
 import imageCompression from 'browser-image-compression'
 import {
   ArrowUp,
-  Camera,
-  FileImage,
-  Hd,
-  ImagePlus,
-  Lock,
+  FileText,
+  FileVideo,
+  Image as ImageIcon,
   MapPin,
   Mic,
+  Paperclip,
   Reply,
-  Smile,
+  Send,
   Trash2,
   X,
 } from 'lucide-react'
 import type { Message } from '../../lib/types'
-import { cn, displayName } from '../../lib/utils'
+import { displayName } from '../../lib/utils'
 import { uploadMedia } from '../../lib/storage'
 import { useApp } from '../../context/AppContext'
 import { useAuth } from '../../context/AuthContext'
@@ -29,7 +28,7 @@ interface MessageInputProps {
   onTyping: (isTyping: boolean) => void
 }
 
-const EMOJIS = ['😊', '😂', '❤️', '👍', '🙏', '😮', '🔥', '✨', '🎉', '😍', '🤔', '👏']
+const MAX_FILE_BYTES = 50 * 1024 * 1024
 
 export function MessageInput({
   conversationId,
@@ -42,22 +41,19 @@ export function MessageInput({
   const { profile } = useAuth()
   const { sendMessage, editMessage, notify, profilesById } = useApp()
   const [text, setText] = useState('')
-  const [hd, setHd] = useState(false)
-  const [viewOnce, setViewOnce] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [showEmoji, setShowEmoji] = useState(false)
+  const [attachOpen, setAttachOpen] = useState(false)
   const [recording, setRecording] = useState(false)
   const [recordSeconds, setRecordSeconds] = useState(0)
-  const [showFormatHint, setShowFormatHint] = useState(false)
 
-  const fileRef = useRef<HTMLInputElement | null>(null)
-  const cameraRef = useRef<HTMLInputElement | null>(null)
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const imageRef = useRef<HTMLInputElement | null>(null)
+  const videoRef = useRef<HTMLInputElement | null>(null)
+  const documentRef = useRef<HTMLInputElement | null>(null)
+  const textRef = useRef<HTMLInputElement | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const streamRef = useRef<MediaStream | null>(null)
   const recordTimer = useRef<number | null>(null)
-  const recordSecondsRef = useRef(0)
   const idleTimer = useRef<number | null>(null)
 
   const editingId = editing?.id
@@ -67,18 +63,18 @@ export function MessageInput({
   useEffect(() => {
     if (editingId && editingBody != null) {
       setText(editingBody)
-      window.setTimeout(() => textareaRef.current?.focus(), 60)
+      window.setTimeout(() => textRef.current?.focus(), 60)
     }
   }, [editingId, editingBody])
 
   useEffect(() => {
-    if (replyingId) textareaRef.current?.focus()
+    if (replyingId) textRef.current?.focus()
   }, [replyingId])
 
   useEffect(() => {
     return () => {
       if (recordTimer.current) window.clearInterval(recordTimer.current)
-      if (idleTimer.current) window.clearInterval(idleTimer.current)
+      if (idleTimer.current) window.clearTimeout(idleTimer.current)
       streamRef.current?.getTracks().forEach((t) => t.stop())
     }
   }, [])
@@ -113,7 +109,7 @@ export function MessageInput({
     })
     setBusy(false)
     onCancelReply()
-    textareaRef.current?.focus()
+    textRef.current?.focus()
   }
 
   const sendImage = async (file?: File) => {
@@ -124,42 +120,78 @@ export function MessageInput({
     }
     setBusy(true)
     try {
-      let output: Blob = file
-      if (!hd) {
-        output = await imageCompression(file, {
-          maxSizeMB: 1,
-          maxWidthOrHeight: 1080,
-          useWebWorker: true,
-          initialQuality: 0.7,
-        })
-      }
+      const output = await imageCompression(file, {
+        maxSizeMB: 1,
+        maxWidthOrHeight: 1080,
+        useWebWorker: true,
+        initialQuality: 0.7,
+      })
       const ext = (file.name.split('.').pop() || file.type.split('/')[1] || 'jpg').toLowerCase()
       const { path, size } = await uploadMedia(profile.id, 'images', output, ext, output.type || file.type)
-      const caption = text.trim()
       await sendMessage({
         conversationId,
-        body: caption,
+        body: text.trim(),
         mediaPath: path,
         mediaType: 'image',
         fileSizeBytes: size,
-        isHd: hd,
-        isViewOnce: viewOnce,
+        isHd: false,
+        isViewOnce: false,
         replyToId: replyingTo?.id || null,
       })
       setText('')
-      setViewOnce(false)
       onCancelReply()
     } catch (err) {
       console.error('sendImage', err)
       notify('Could not upload image', 'error')
     } finally {
       setBusy(false)
-      if (fileRef.current) fileRef.current.value = ''
-      if (cameraRef.current) cameraRef.current.value = ''
+      if (imageRef.current) imageRef.current.value = ''
+    }
+  }
+
+  const sendFile = async (file: File | undefined, kind: 'video' | 'document') => {
+    if (!file || !profile?.id || busy) return
+    const expected = kind === 'video' ? 'video/' : null
+    if (expected && !file.type.startsWith(expected)) {
+      notify('Please select a video file', 'error')
+      return
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      notify('Files must be 50 MB or smaller', 'error')
+      return
+    }
+    setBusy(true)
+    try {
+      const ext = (file.name.split('.').pop() || (kind === 'video' ? 'mp4' : 'pdf')).toLowerCase()
+      const { path, size } = await uploadMedia(
+        profile.id,
+        kind === 'video' ? 'videos' : 'documents',
+        file,
+        ext,
+        file.type || 'application/octet-stream',
+      )
+      await sendMessage({
+        conversationId,
+        body: kind === 'document' ? file.name : text.trim(),
+        mediaPath: path,
+        mediaType: kind,
+        fileSizeBytes: size,
+        replyToId: replyingTo?.id || null,
+      })
+      setText('')
+      onCancelReply()
+    } catch (err) {
+      console.error('sendFile', err)
+      notify(`Could not upload ${kind}`, 'error')
+    } finally {
+      setBusy(false)
+      if (videoRef.current) videoRef.current.value = ''
+      if (documentRef.current) documentRef.current.value = ''
     }
   }
 
   const shareLocation = () => {
+    setAttachOpen(false)
     if (!navigator.geolocation) {
       notify('Location is not supported by this browser', 'error')
       return
@@ -242,13 +274,14 @@ export function MessageInput({
       }
       recorder.start(250)
       recorderRef.current = recorder
-      recordSecondsRef.current = 0
       setRecordSeconds(0)
       setRecording(true)
       recordTimer.current = window.setInterval(() => {
-        recordSecondsRef.current += 1
-        setRecordSeconds(recordSecondsRef.current)
-        if (recordSecondsRef.current >= 300) void stopRecording(true)
+        setRecordSeconds((s) => {
+          const next = s + 1
+          if (next >= 300) void stopRecording(true)
+          return next
+        })
       }, 1000)
     } catch {
       notify('Microphone permission denied', 'error')
@@ -288,37 +321,6 @@ export function MessageInput({
         </div>
       )}
 
-      {showFormatHint && (
-        <div className="mx-1 mb-2 flex flex-wrap items-center gap-3 rounded-xl border border-theme surface-2 px-3 py-2 text-[11px] text-muted">
-          <span><b>*bold*</b></span>
-          <span><i>_italics_</i></span>
-          <span><s>~strike~</s></span>
-          <button onClick={() => setShowFormatHint(false)} className="ml-auto text-violet-400">Done</button>
-        </div>
-      )}
-
-      {/* Option chips */}
-      {(hd || viewOnce) && !recording && (
-        <div className="mb-2 flex items-center gap-2 px-1">
-          {viewOnce && (
-            <span className="flex items-center gap-1.5 rounded-full bg-violet-500/20 px-2.5 py-1 text-[11px] font-medium text-violet-300">
-              <Lock className="h-3 w-3" /> View once
-              <button onClick={() => setViewOnce(false)} aria-label="Disable view once">
-                <X className="h-3 w-3" />
-              </button>
-            </span>
-          )}
-          {hd && (
-            <span className="flex items-center gap-1.5 rounded-full bg-violet-500/20 px-2.5 py-1 text-[11px] font-medium text-violet-300">
-              <Hd className="h-3 w-3" /> HD quality
-              <button onClick={() => setHd(false)} aria-label="Disable HD">
-                <X className="h-3 w-3" />
-              </button>
-            </span>
-          )}
-        </div>
-      )}
-
       {recording ? (
         <div className="flex items-center gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5">
           <span className="h-3 w-3 animate-pulse rounded-full bg-rose-500" />
@@ -332,128 +334,103 @@ export function MessageInput({
           </button>
           <button
             onClick={() => void stopRecording(true)}
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-purple text-white shadow-lg"
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-gradient-purple text-white shadow-lg"
             aria-label="Send voice note"
           >
             <ArrowUp className="h-5 w-5" />
           </button>
         </div>
       ) : (
-        <div className="flex items-end gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-2">
+          {/* Attachment button + sheet */}
           <div className="relative flex items-center">
             <button
               type="button"
-              onClick={() => setShowEmoji((v) => !v)}
-              className="rounded-full p-2.5 text-muted transition hover-theme hover:text-violet-400"
-              aria-label="Emoji"
+              onClick={() => setAttachOpen((v) => !v)}
+              disabled={busy}
+              className="rounded-full p-2.5 text-muted transition hover-theme hover:text-violet-400 disabled:opacity-40"
+              title="Attach"
+              aria-label="Attach"
             >
-              <Smile className="h-5 w-5" />
+              <Paperclip className="h-5 w-5" />
             </button>
-            {showEmoji && (
-              <div className="absolute bottom-12 left-0 z-30 grid w-56 grid-cols-6 gap-1 rounded-2xl border border-theme surface p-2 shadow-2xl animate-pop-in">
-                {EMOJIS.map((e) => (
-                  <button
-                    key={e}
+            {attachOpen && (
+              <>
+                <div className="fixed inset-0 z-20" onClick={() => setAttachOpen(false)} />
+                <div className="absolute bottom-14 left-0 z-30 w-52 overflow-hidden rounded-2xl border border-theme surface p-1.5 shadow-2xl animate-pop-in">
+                  <p className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                    Attach
+                  </p>
+                  <AttachmentOption
+                    icon={<ImageIcon className="h-4 w-4" />}
+                    label="Images"
                     onClick={() => {
-                      handleTextChange(text + e)
-                      setShowEmoji(false)
-                      textareaRef.current?.focus()
+                      setAttachOpen(false)
+                      imageRef.current?.click()
                     }}
-                    className="rounded-lg p-1.5 text-xl transition hover-theme"
-                  >
-                    {e}
-                  </button>
-                ))}
-              </div>
+                  />
+                  <AttachmentOption
+                    icon={<FileVideo className="h-4 w-4" />}
+                    label="Videos"
+                    onClick={() => {
+                      setAttachOpen(false)
+                      videoRef.current?.click()
+                    }}
+                  />
+                  <AttachmentOption
+                    icon={<FileText className="h-4 w-4" />}
+                    label="Documents"
+                    onClick={() => {
+                      setAttachOpen(false)
+                      documentRef.current?.click()
+                    }}
+                  />
+                  <AttachmentOption
+                    icon={<MapPin className="h-4 w-4" />}
+                    label="Location"
+                    onClick={shareLocation}
+                  />
+                </div>
+              </>
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            disabled={busy}
-            className="rounded-full p-2.5 text-muted transition hover-theme hover:text-violet-400 disabled:opacity-40"
-            title="Attach image (standard compression)"
-            aria-label="Attach image"
-          >
-            <ImagePlus className="h-5 w-5" />
-          </button>
           <input
-            ref={fileRef}
+            ref={imageRef}
             type="file"
             accept="image/*"
             className="hidden"
             onChange={(e) => void sendImage(e.target.files?.[0])}
           />
-
-          <button
-            type="button"
-            onClick={() => cameraRef.current?.click()}
-            disabled={busy}
-            className="hidden rounded-full p-2.5 text-muted transition hover-theme hover:text-violet-400 disabled:opacity-40 sm:block"
-            title="Camera"
-            aria-label="Open camera"
-          >
-            <Camera className="h-5 w-5" />
-          </button>
           <input
-            ref={cameraRef}
+            ref={videoRef}
             type="file"
-            accept="image/*"
-            capture="environment"
+            accept="video/*"
             className="hidden"
-            onChange={(e) => void sendImage(e.target.files?.[0])}
+            onChange={(e) => void sendFile(e.target.files?.[0], 'video')}
+          />
+          <input
+            ref={documentRef}
+            type="file"
+            className="hidden"
+            onChange={(e) => void sendFile(e.target.files?.[0], 'document')}
           />
 
-          <div className="flex flex-1 flex-col rounded-2xl border border-theme surface-2 px-3 py-1.5 focus-within:border-violet-500">
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={text}
-              onChange={(e) => handleTextChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  void submitText()
-                }
-              }}
-              onBlur={() => onTyping(false)}
-              placeholder={editing ? 'Edit message…' : 'Type a message…'}
-              className="max-h-28 min-h-[26px] w-full resize-none bg-transparent text-sm text-main outline-none placeholder:text-muted"
-            />
-            <div className="flex items-center gap-1.5 pb-0.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setHd((v) => !v)}
-                className={cn(
-                  'flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold transition',
-                  hd ? 'bg-violet-500/25 text-violet-300' : 'text-muted hover:text-violet-400',
-                )}
-                title="Send image in HD (skip compression)"
-              >
-                <Hd className="h-3.5 w-3.5" /> HD
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewOnce((v) => !v)}
-                className={cn(
-                  'flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold transition',
-                  viewOnce ? 'bg-violet-500/25 text-violet-300' : 'text-muted hover:text-violet-400',
-                )}
-                title="View once photo (①)"
-              >
-                <Lock className="h-3 w-3" /> ①
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowFormatHint((v) => !v)}
-                className="ml-auto text-[10px] font-semibold text-muted hover:text-violet-400"
-                title="Text formatting"
-              >
-                Aa
-              </button>
-            </div>
-          </div>
+          <input
+            ref={textRef}
+            type="text"
+            value={text}
+            onChange={(e) => handleTextChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void submitText()
+              }
+            }}
+            onBlur={() => onTyping(false)}
+            placeholder={editing ? 'Edit message…' : 'Type a message...'}
+            className="min-w-0 flex-1 rounded-2xl border border-theme surface-2 px-4 py-2.5 text-sm text-main outline-none placeholder:text-muted focus:border-violet-500"
+          />
 
           {text.trim() ? (
             <button
@@ -461,40 +438,48 @@ export function MessageInput({
               onClick={() => void submitText()}
               disabled={busy}
               aria-label="Send message"
+              title="Send message"
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-purple text-white shadow-lg shadow-purple-900/30 transition hover:brightness-110 active:scale-95 disabled:opacity-50"
             >
-              <ArrowUp className="h-5 w-5" />
+              <Send className="h-5 w-5" />
             </button>
           ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => void shareLocation()}
-                disabled={busy}
-                className="rounded-full p-2.5 text-muted transition hover-theme hover:text-violet-400"
-                title="Share live location"
-                aria-label="Share location"
-              >
-                <MapPin className="h-5 w-5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void startRecording()}
-                disabled={busy}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-purple text-white shadow-lg transition hover:brightness-110 disabled:opacity-50"
-                title="Record voice note"
-                aria-label="Record voice note"
-              >
-                <Mic className="h-5 w-5" />
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => void startRecording()}
+              disabled={busy}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-purple text-white shadow-lg transition hover:brightness-110 disabled:opacity-50"
+              title="Record voice note"
+              aria-label="Record voice note"
+            >
+              <Mic className="h-5 w-5" />
+            </button>
           )}
         </div>
       )}
-      <div className="hidden sm:flex sm:items-center sm:justify-between px-1 pt-1 text-[10px] text-muted">
-        <span className="flex items-center gap-1"><FileImage className="h-3 w-3" /> Enter to send · Shift+Enter for new line</span>
-        <span>*bold* · _italic_ · ~strike~</span>
-      </div>
     </div>
+  )
+}
+
+function AttachmentOption({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: React.ReactNode
+  label: string
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-main transition hover-theme"
+    >
+      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-500/15 text-violet-400">
+        {icon}
+      </span>
+      {label}
+    </button>
   )
 }
