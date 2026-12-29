@@ -70,22 +70,17 @@ const ACTIVE_CALL_STATUSES: CallLogStatus[] = ['calling', 'ringing', 'ongoing']
 const toLogType = (type: CallType): CallLogType => (type === 'video' ? 'video' : 'voice')
 const fromLogType = (type: CallLogType): CallType => (type === 'video' ? 'video' : 'audio')
 
+export const CALL_ID_CHANGE_EVENT = 'narsitalk:call-id-change'
+
 function syncCallIdToUrl(callId: string | null) {
   try {
     const url = new URL(window.location.href)
     if (callId) url.searchParams.set('call_id', callId)
     else url.searchParams.delete('call_id')
     window.history.replaceState(null, '', url.pathname + url.search + url.hash)
+    window.dispatchEvent(new Event(CALL_ID_CHANGE_EVENT))
   } catch {
     // ignore URL errors
-  }
-}
-
-function readCallIdFromUrl(): string | null {
-  try {
-    return new URL(window.location.href).searchParams.get('call_id')
-  } catch {
-    return null
   }
 }
 
@@ -160,11 +155,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
         : 'calling'
 
   const updateCall = useCallback((patch: Partial<ActiveCall> | null) => {
-    setCall((prev) => {
-      const next = patch === null ? null : prev ? { ...prev, ...patch } : null
-      callRef.current = next
-      return next
-    })
+    // Keep the ref synchronous so rapid call start / URL sync never races with React rendering
+    const prev = callRef.current
+    const next: ActiveCall | null =
+      patch === null ? null : ({ ...(prev || {}), ...patch } as ActiveCall)
+    callRef.current = next
+    setCall(next)
   }, [])
 
   /**
@@ -524,24 +520,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const callId = crypto.randomUUID()
       const logType = toLogType(callType)
 
-      // Persist first so the receiver's Answer/Reject can update this row reliably
-      const { error: insertError } = await supabase.from('calls').insert({
-        id: callId,
-        conversation_id: convId,
-        caller_id: me,
-        receiver_id: remoteUserId,
-        call_type: logType,
-        status: 'calling',
-        started_at: new Date().toISOString(),
-      })
-      if (insertError) {
-        console.error('calls insert', insertError)
-        notify('Could not start call', 'error')
-        return
-      }
-
-      // Show the full-screen caller overlay instantly (callStatus = 'calling')
-      syncCallIdToUrl(callId)
+      // Set global call state immediately on tap so the overlay opens with no delay,
+      // then mirror call_id into the URL (callStatus = 'calling').
       updateCall({
         status: 'ringing',
         callType,
@@ -557,6 +537,29 @@ export function CallProvider({ children }: { children: ReactNode }) {
         startedAt: null,
         elapsed: 0,
       })
+      syncCallIdToUrl(callId)
+
+      // Persist the call row so the receiver's Answer/Reject can update it reliably
+      const { error: insertError } = await supabase.from('calls').insert({
+        id: callId,
+        conversation_id: convId,
+        caller_id: me,
+        receiver_id: remoteUserId,
+        call_type: logType,
+        status: 'calling',
+        started_at: new Date().toISOString(),
+      })
+      if (insertError) {
+        console.error('calls insert', insertError)
+        notify('Could not start call', 'error')
+        cleanup()
+        return
+      }
+      // User hung up before the row was created — remove the orphaned calling row
+      if (readCall()?.callId !== callId) {
+        void supabase.from('calls').delete().eq('id', callId)
+        return
+      }
 
       // Notify receiver on their exact channel call:${receiverId}
       void signal(remoteUserId, {
@@ -576,7 +579,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
     [
       me,
       resolveConversationId,
+      readCall,
       updateCall,
+      cleanup,
       signal,
       updateCallRecord,
       finishCall,
@@ -593,13 +598,29 @@ export function CallProvider({ children }: { children: ReactNode }) {
         notify('You are already in a call', 'error')
         return
       }
-      const { data } = await supabase.from('calls').select('*').eq('id', callId).maybeSingle()
+      const { data } = await supabase
+        .from('calls')
+        .select(
+          '*, caller:profiles!calls_caller_id_fkey(*), receiver:profiles!calls_receiver_id_fkey(*)',
+        )
+        .eq('id', callId)
+        .maybeSingle()
       const rec = data as CallRecord | null
       if (!rec || !ACTIVE_CALL_STATUSES.includes(rec.status)) return
+      if (callRef.current?.callId === callId) return
+      if (callRef.current) {
+        notify('You are already in a call', 'error')
+        return
+      }
       const remoteUserId = rec.caller_id === me ? rec.receiver_id : rec.caller_id
+      const remoteProfile = rec.caller_id === me ? rec.receiver : rec.caller
+      if (remoteProfile) {
+        setRemoteProfileName(
+          remoteProfile.display_name || remoteProfile.email?.split('@')[0] || 'NarsiTalk user',
+        )
+      }
       const answered = rec.status === 'ongoing'
       const startedAt = answered ? new Date(rec.answered_at || rec.started_at).getTime() : null
-      syncCallIdToUrl(callId)
       updateCall({
         status: answered ? 'active' : 'ringing',
         callType: fromLogType(rec.call_type),
@@ -615,6 +636,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         startedAt,
         elapsed: startedAt ? Math.floor((Date.now() - startedAt) / 1000) : 0,
       })
+      syncCallIdToUrl(callId)
       if (answered) {
         startDuration(startedAt || Date.now())
         handleCallAnswered(
@@ -842,7 +864,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
         if (sig.callerName) setRemoteProfileName(sig.callerName)
         incomingDbHandled.current.add(sig.callId)
-        syncCallIdToUrl(sig.callId)
         updateCall({
           status: 'incoming',
           callType: sig.callType,
@@ -858,6 +879,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           startedAt: null,
           elapsed: 0,
         })
+        syncCallIdToUrl(sig.callId)
       })
       .on('broadcast', { event: 'CALL_OFFER' }, ({ payload }) => {
         const sig = payload as CallSignal
@@ -926,7 +948,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
           return
         }
         offerRef.current = sig.sdp || null
-        syncCallIdToUrl(sig.callId)
         updateCall({
           status: 'incoming',
           callType: sig.callType,
@@ -942,6 +963,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           startedAt: null,
           elapsed: 0,
         })
+        syncCallIdToUrl(sig.callId)
       })
       .on('broadcast', { event: 'CALL_ANSWER' }, ({ payload }) => {
         const sig = payload as CallSignal
@@ -1113,7 +1135,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
         if (cancelled || callRef.current) return
         const callerName = caller?.display_name || caller?.email?.split('@')[0] || 'NarsiTalk user'
         setRemoteProfileName(callerName)
-        syncCallIdToUrl(rec.id)
         updateCall({
           status: 'incoming',
           callType: fromLogType(rec.call_type),
@@ -1129,6 +1150,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           startedAt: null,
           elapsed: 0,
         })
+        syncCallIdToUrl(rec.id)
         return
       }
 
@@ -1267,13 +1289,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setRemoteProfileName(p?.display_name || p?.email?.split('@')[0] || 'Unknown caller')
     })
   }, [call?.remoteUserId, getProfile])
-
-  // Restore an active call referenced by ?call_id=... after a reload
-  useEffect(() => {
-    const callId = readCallIdFromUrl()
-    if (callId) void openCallById(callId)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [me])
 
   const value: CallValue = {
     call,

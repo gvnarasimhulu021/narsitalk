@@ -90,7 +90,14 @@ export function CallOverlay() {
     }
   }, [callStatus, activeCall?.direction])
 
-  if (!call || !activeCall || callStatus === 'idle') return null
+  // Display immediately for calling / ringing / connected; hide only when idle
+  if (
+    !call ||
+    !activeCall ||
+    (callStatus !== 'calling' && callStatus !== 'ringing' && callStatus !== 'connected')
+  ) {
+    return null
+  }
 
   const isIncoming = callStatus === 'ringing' && activeCall.direction === 'incoming'
   const isConnected = callStatus === 'connected'
@@ -99,8 +106,10 @@ export function CallOverlay() {
 
   const statusText = isIncoming
     ? `Incoming ${activeCall.callType} call...`
-    : callStatus === 'calling'
-      ? 'Calling...'
+    : callStatus !== 'connected'
+      ? activeCall.status === 'ringing'
+        ? 'Ringing...'
+        : 'Calling...'
       : formatDuration(activeCall.elapsed)
 
   return (

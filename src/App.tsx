@@ -3,7 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { Loader2 } from 'lucide-react'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { AppProvider } from './context/AppContext'
-import { CallProvider } from './context/CallContext'
+import { CALL_ID_CHANGE_EVENT, CallProvider, useCall } from './context/CallContext'
 import { ThemeProvider } from './context/ThemeContext'
 import { CallOverlay } from './components/call/CallOverlay'
 import { Toasts } from './components/common/Toasts'
@@ -68,10 +68,30 @@ function ScrollReset() {
   return null
 }
 
+/** Watches ?call_id=... from the URL on load and change, opening that call in the global overlay. */
+function CallUrlSync() {
+  const { activeCallId, openCallById } = useCall()
+  useEffect(() => {
+    const check = () => {
+      const callId = new URLSearchParams(window.location.search).get('call_id')
+      if (callId && activeCallId !== callId) void openCallById(callId)
+    }
+    check()
+    window.addEventListener('popstate', check)
+    window.addEventListener(CALL_ID_CHANGE_EVENT, check)
+    return () => {
+      window.removeEventListener('popstate', check)
+      window.removeEventListener(CALL_ID_CHANGE_EVENT, check)
+    }
+  }, [activeCallId, openCallById])
+  return null
+}
+
 function AppRoutes() {
   return (
     <>
       <ScrollReset />
+      <CallUrlSync />
       <Routes>
         <Route path="/login" element={<LoginRoute />} />
         <Route path="/onboarding" element={<OnboardingRoute />} />
