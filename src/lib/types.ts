@@ -46,6 +46,8 @@ export interface Message {
   is_deleted: boolean
   edited_at: string | null
   expires_at: string | null
+  system_type?: 'missed_voice_call' | 'missed_video_call' | null
+  call_id?: string | null
   created_at: string
 }
 
@@ -104,6 +106,27 @@ export interface ConversationSummary {
 
 export type CallType = 'audio' | 'video'
 export type CallStatus = 'incoming' | 'ringing' | 'active' | 'ended'
+export type CallLogType = 'voice' | 'video'
+export type CallLogStatus =
+  | 'calling'
+  | 'ringing'
+  | 'ongoing'
+  | 'missed'
+  | 'rejected'
+  | 'ended'
+
+export interface CallRecord {
+  id: string
+  conversation_id: string
+  caller_id: string
+  receiver_id: string
+  call_type: CallLogType
+  status: CallLogStatus
+  started_at: string
+  ended_at: string | null
+  caller?: Profile | null
+  receiver?: Profile | null
+}
 
 export interface CallSignalBase {
   type:
@@ -113,6 +136,9 @@ export interface CallSignalBase {
     | 'CALL_REJECT'
     | 'CALL_END'
     | 'incoming_call'
+    | 'call_answered'
+    | 'call_rejected'
+    | 'switch_to_video'
     | 'end_call'
   callId: string
   from: string
@@ -125,4 +151,6 @@ export interface CallSignal extends CallSignalBase {
   candidate?: RTCIceCandidateInit
   reason?: string
   callerName?: string
+  conversationId?: string | null
+  status?: CallLogStatus
 }

@@ -31,7 +31,7 @@ export function DirectChatPage() {
           <h1 className="text-lg font-bold text-main">Chat not found</h1>
           <p className="mt-2 text-sm text-muted">{error}</p>
           <p className="mt-1 text-xs text-muted">
-            Ask them to set their phone number in Settings, or check the email/phone in the link.
+            Ask them to add their phone number from their profile, or check the email/phone in the link.
           </p>
           <button
             onClick={() => navigate('/', { replace: true })}

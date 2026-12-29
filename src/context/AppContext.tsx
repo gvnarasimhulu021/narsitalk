@@ -943,7 +943,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!userId || !targetId) return null
       const isSelf = targetId === userId
       if (!isSelf && blockedIds.includes(targetId)) {
-        notify('You blocked this user. Unblock them in Settings to chat.', 'error')
+        notify('You blocked this user. Unblock them from chat info to chat.', 'error')
         return null
       }
 

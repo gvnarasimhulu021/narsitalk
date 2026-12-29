@@ -9,20 +9,12 @@ import { Modal } from './Modal'
 interface ProfileModalProps {
   open: boolean
   onClose: () => void
-  onGoSettings?: () => void
   onGoStarred?: () => void
   onGoAdmin?: () => void
   isAdmin?: boolean
 }
 
-export function ProfileModal({
-  open,
-  onClose,
-  onGoSettings,
-  onGoStarred,
-  onGoAdmin,
-  isAdmin,
-}: ProfileModalProps) {
+export function ProfileModal({ open, onClose, onGoStarred, onGoAdmin, isAdmin }: ProfileModalProps) {
   const { profile, updateProfile, signOut } = useAuth()
   const { uploadAvatar, isProfileIdentifierTaken, refreshChats, notify } = useApp()
 
@@ -168,7 +160,7 @@ export function ProfileModal({
             {saving ? 'Saving…' : 'Save profile'}
           </button>
 
-          {(onGoSettings || onGoStarred || (isAdmin && onGoAdmin)) && (
+          {(onGoStarred || (isAdmin && onGoAdmin)) && (
             <div className="grid grid-cols-2 gap-2">
               {onGoStarred && (
                 <button
@@ -177,15 +169,6 @@ export function ProfileModal({
                   className="flex items-center justify-center gap-1.5 rounded-xl border border-theme surface-2 py-2 text-xs font-medium text-main hover-theme"
                 >
                   <Star className="h-3.5 w-3.5 text-amber-400" /> Starred
-                </button>
-              )}
-              {onGoSettings && (
-                <button
-                  type="button"
-                  onClick={() => { onClose(); onGoSettings() }}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-theme surface-2 py-2 text-xs font-medium text-main hover-theme"
-                >
-                  <UserRound className="h-3.5 w-3.5 text-violet-400" /> Settings
                 </button>
               )}
               {isAdmin && onGoAdmin && (

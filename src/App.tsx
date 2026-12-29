@@ -5,8 +5,8 @@ import { AuthProvider, useAuth } from './context/AuthContext'
 import { AppProvider } from './context/AppContext'
 import { CallProvider } from './context/CallContext'
 import { ThemeProvider } from './context/ThemeContext'
-import { Toasts } from './components/common/Toasts'
 import { CallOverlay } from './components/call/CallOverlay'
+import { Toasts } from './components/common/Toasts'
 import { AppLogo } from './components/common/AppLogo'
 import { LoginPage } from './pages/LoginPage'
 import { OnboardingPage } from './pages/OnboardingPage'
@@ -14,7 +14,6 @@ import { SuspendedPage } from './pages/SuspendedPage'
 import { Workspace } from './components/layout/Workspace'
 import { DirectChatPage } from './pages/DirectChatPage'
 import { StarredPage } from './pages/StarredPage'
-import { SettingsPage } from './pages/SettingsPage'
 import { AdminPage } from './pages/AdminPage'
 
 function FullScreenLoader() {
@@ -70,7 +69,6 @@ function ScrollReset() {
 }
 
 function AppRoutes() {
-  const { session } = useAuth()
   return (
     <>
       <ScrollReset />
@@ -81,16 +79,9 @@ function AppRoutes() {
         <Route path="/" element={<RequireAuth><Workspace /></RequireAuth>} />
         <Route path="/chat/:identifier" element={<RequireAuth><DirectChatPage /></RequireAuth>} />
         <Route path="/starred" element={<RequireAuth><StarredPage /></RequireAuth>} />
-        <Route path="/settings" element={<RequireAuth><SettingsPage /></RequireAuth>} />
         <Route path="/admin" element={<RequireAuth><AdminRoute /></RequireAuth>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-      {session && (
-        <>
-          <Toasts />
-          <CallOverlay />
-        </>
-      )}
     </>
   )
 }
@@ -100,10 +91,14 @@ export default function App() {
     <ThemeProvider>
       <AuthProvider>
         <AppProvider>
+          {/* CallProvider subscribes globally to call:${currentUser.id} as soon as login completes */}
           <CallProvider>
             <BrowserRouter>
               <AppRoutes />
             </BrowserRouter>
+            <Toasts />
+            {/* Single global call overlay mounted at app root, outside all chat routes */}
+            <CallOverlay />
           </CallProvider>
         </AppProvider>
       </AuthProvider>

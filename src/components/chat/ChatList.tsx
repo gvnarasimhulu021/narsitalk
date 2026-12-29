@@ -10,7 +10,6 @@ import {
   Phone,
   Plus,
   Search,
-  Settings,
   Shield,
   Star,
   StickyNote,
@@ -23,28 +22,22 @@ import { supabase } from '../../lib/supabase'
 import { useApp } from '../../context/AppContext'
 import { useAuth } from '../../context/AuthContext'
 import { useTheme } from '../../context/ThemeContext'
-import { cn, displayName, formatLastSeen, formatListTime, isPersonalNote } from '../../lib/utils'
+import { cn, displayName, formatListTime, isPersonalNote } from '../../lib/utils'
 import { Avatar } from '../common/Avatar'
 import { Modal } from '../common/Modal'
 import { PinModal } from '../common/PinModal'
 import { ProfileModal } from '../common/ProfileModal'
 import { CallHistory } from '../call/CallHistory'
+import { useCall } from '../../context/CallContext'
 
 interface ChatListProps {
   activeId: string | null
   onSelect: (id: string) => void
-  onGoSettings: () => void
   onGoStarred: () => void
   onGoAdmin: () => void
 }
 
-export function ChatList({
-  activeId,
-  onSelect,
-  onGoSettings,
-  onGoStarred,
-  onGoAdmin,
-}: ChatListProps) {
+export function ChatList({ activeId, onSelect, onGoStarred, onGoAdmin }: ChatListProps) {
   const {
     summaries,
     lockedFolderUnlocked,
@@ -60,6 +53,7 @@ export function ChatList({
   } = useApp()
   const { profile, isAdmin } = useAuth()
   const { theme, toggleTheme } = useTheme()
+  const { unseenMissedCount } = useCall()
 
   const [search, setSearch] = useState('')
   const [tab, setTab] = useState<'all' | 'unread'>('all')
@@ -207,7 +201,7 @@ export function ChatList({
   return (
     <aside className="surface flex h-full w-full flex-col border-r pb-16 md:w-[30%] md:min-w-[320px] md:max-w-[420px]">
       {/* Top bar: user avatar button + NarsiTalk (no chat bubble logo) */}
-      <div className="flex items-center justify-between px-3.5 pb-2 pt-3.5">
+      <div className="flex items-center justify-between px-3.5 pb-1 pt-2">
         <button
           onClick={() => setProfileOpen(true)}
           className="flex items-center gap-2.5 text-left"
@@ -250,8 +244,8 @@ export function ChatList({
       {bottomTab === 'chats' ? (
         <>
           {/* Search */}
-          <div className="px-3.5 pb-2">
-            <div className="flex items-center gap-2 rounded-xl border border-theme surface-2 px-3 py-2">
+          <div className="px-3.5 pb-1.5">
+            <div className="flex items-center gap-2 rounded-xl border border-theme surface-2 px-3 py-1.5">
               <Search className="h-4 w-4 shrink-0 text-muted" />
               <input
                 value={search}
@@ -274,7 +268,7 @@ export function ChatList({
                 key={t}
                 onClick={() => setTab(t)}
                 className={cn(
-                  'relative px-4 py-2.5 text-xs font-semibold capitalize transition',
+                  'relative px-4 py-2 text-xs font-semibold capitalize transition',
                   tab === t ? 'text-violet-400' : 'text-muted hover:text-main',
                 )}
               >
@@ -369,25 +363,6 @@ export function ChatList({
       )}
       {bottomTab === 'calls' && <CallHistory />}
 
-      {/* Bottom profile bar */}
-      <div className="flex items-center gap-2.5 border-t border-theme px-3.5 py-2.5">
-        <Avatar size="sm" profile={profile} showOnline />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-xs font-semibold text-main">{displayName(profile)}</p>
-          <p className="truncate text-[10px] text-muted">
-            {formatLastSeen(profile?.last_seen, Boolean(profile?.is_online))}
-          </p>
-        </div>
-        <button
-          onClick={onGoSettings}
-          className="rounded-full p-2 text-muted transition hover-theme hover:text-violet-400"
-          title="Settings"
-          aria-label="Settings"
-        >
-          <Settings className="h-4 w-4" />
-        </button>
-      </div>
-
       {/* Fixed bottom navigation: Chats & Calls */}
       <nav className="fixed inset-x-0 bottom-0 z-40 flex h-16 border-t border-theme surface md:inset-x-auto md:w-[30%] md:min-w-[320px] md:max-w-[420px]">
         <button
@@ -410,7 +385,14 @@ export function ChatList({
             bottomTab === 'calls' ? 'text-violet-400' : 'text-muted hover:text-main',
           )}
         >
-          <Phone className="h-5 w-5" />
+          <span className="relative">
+            <Phone className="h-5 w-5" />
+            {unseenMissedCount > 0 && (
+              <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-bold text-white">
+                {unseenMissedCount > 99 ? '99+' : unseenMissedCount}
+              </span>
+            )}
+          </span>
           <span>Calls</span>
           {bottomTab === 'calls' && (
             <span className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-gradient-purple" />
@@ -434,7 +416,6 @@ export function ChatList({
       <ProfileModal
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
-        onGoSettings={onGoSettings}
         onGoStarred={onGoStarred}
         onGoAdmin={onGoAdmin}
         isAdmin={isAdmin}

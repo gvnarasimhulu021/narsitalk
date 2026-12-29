@@ -54,7 +54,6 @@ export function Workspace() {
           <ChatList
             activeId={activeId}
             onSelect={openChat}
-            onGoSettings={() => navigate('/settings')}
             onGoStarred={() => navigate('/starred')}
             onGoAdmin={() => navigate('/admin')}
           />

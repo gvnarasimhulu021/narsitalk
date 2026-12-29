@@ -1,29 +1,24 @@
 import { useEffect, useState } from 'react'
 import { PhoneIncoming, PhoneMissed, PhoneOutgoing, Phone, Video } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
-import type { CallType, Profile } from '../../lib/types'
+import type { CallRecord } from '../../lib/types'
 import { cn, formatDuration, formatListTime } from '../../lib/utils'
 import { useAuth } from '../../context/AuthContext'
 import { useCall } from '../../context/CallContext'
 import { Avatar } from '../common/Avatar'
 
-interface CallLogRow {
-  id: string
-  caller_id: string
-  callee_id: string
-  call_type: CallType
-  status: 'completed' | 'missed' | 'declined' | 'busy' | 'no_answer'
-  duration_seconds: number
-  created_at: string
-  caller?: Profile | null
-  callee?: Profile | null
-}
+const ACTIVE_STATUSES = new Set(['calling', 'ringing', 'ongoing'])
 
 export function CallHistory() {
   const { profile } = useAuth()
-  const { startCall } = useCall()
-  const [logs, setLogs] = useState<CallLogRow[]>([])
+  const { openCallById, startCall, markMissedCallsSeen, unseenMissedCount, activeCallId } = useCall()
+  const [logs, setLogs] = useState<CallRecord[]>([])
   const [loading, setLoading] = useState(true)
+
+  // Clear the red missed-call badge automatically when the Calls tab is opened
+  useEffect(() => {
+    markMissedCallsSeen()
+  }, [unseenMissedCount, markMissedCallsSeen])
 
   useEffect(() => {
     const me = profile?.id
@@ -32,15 +27,15 @@ export function CallHistory() {
 
     const load = async () => {
       const { data } = await supabase
-        .from('call_logs')
+        .from('calls')
         .select(
-          '*, caller:profiles!call_logs_caller_id_fkey(*), callee:profiles!call_logs_callee_id_fkey(*)',
+          '*, caller:profiles!calls_caller_id_fkey(*), receiver:profiles!calls_receiver_id_fkey(*)',
         )
-        .or(`caller_id.eq.${me},callee_id.eq.${me}`)
-        .order('created_at', { ascending: false })
+        .or(`caller_id.eq.${me},receiver_id.eq.${me}`)
+        .order('started_at', { ascending: false })
         .limit(100)
       if (!cancelled) {
-        setLogs((data as unknown as CallLogRow[]) || [])
+        setLogs((data as unknown as CallRecord[]) || [])
         setLoading(false)
       }
     }
@@ -48,7 +43,7 @@ export function CallHistory() {
 
     const channel = supabase
       .channel(`call-history:${me}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'call_logs' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'calls' }, () => {
         void load()
       })
       .subscribe()
@@ -83,52 +78,106 @@ export function CallHistory() {
     <div className="scrollbar-thin flex-1 overflow-y-auto py-1.5">
       {logs.map((log) => {
         const outgoing = log.caller_id === profile?.id
-        const peer = outgoing ? log.callee : log.caller
-        const missed = log.status === 'missed' || log.status === 'no_answer' || log.status === 'declined' || log.status === 'busy'
-        const label =
-          log.status === 'declined'
-            ? 'Declined'
-            : log.status === 'busy'
-              ? 'Busy'
-              : log.status === 'no_answer'
-                ? 'No answer'
-                : log.status === 'missed'
-                  ? 'Missed'
-                  : outgoing
-                    ? 'Outgoing'
-                    : 'Incoming'
+        const peer = outgoing ? log.receiver : log.caller
+        const peerName = peer?.display_name || peer?.email?.split('@')[0] || 'NarsiTalk user'
+        const isActive = ACTIVE_STATUSES.has(log.status)
+        const isMissed = log.status === 'missed'
+        const isRejected = log.status === 'rejected'
+        const receiverMissed = isMissed && !outgoing
+        const activeLabel =
+          log.status === 'ongoing'
+            ? 'Ongoing'
+            : log.status === 'calling'
+              ? 'Calling...'
+              : 'Ringing...'
+        const statusLabel =
+          log.status === 'ended'
+            ? 'Ended'
+            : isRejected
+              ? 'Rejected'
+              : isMissed
+                ? 'Missed'
+                : activeLabel
+        const duration =
+          log.status === 'ended' && log.ended_at
+            ? Math.max(0, Math.floor((new Date(log.ended_at).getTime() - new Date(log.started_at).getTime()) / 1000))
+            : 0
+
         return (
-          <div key={log.id} className="flex items-center gap-3 px-3.5 py-2.5 hover-theme">
+          <div
+            key={log.id}
+            onClick={() => {
+              if (isActive) void openCallById(log.id)
+            }}
+            className={cn(
+              'flex items-center gap-3 px-3.5 py-2.5 transition',
+              isActive ? 'cursor-pointer hover-theme' : 'hover-theme',
+              activeCallId === log.id && 'bg-violet-500/15',
+              isMissed && 'bg-rose-500/[0.04]',
+            )}
+            title={isActive ? 'Open this call' : undefined}
+          >
             <Avatar size="md" profile={peer} />
             <div className="min-w-0 flex-1">
-              <p className={cn('truncate text-sm font-semibold', missed ? 'text-rose-400' : 'text-main')}>
-                {peer?.display_name || peer?.email?.split('@')[0] || 'NarsiTalk user'}
+              <p className={cn('truncate text-sm font-semibold', isMissed ? 'text-rose-400' : 'text-main')}>
+                {receiverMissed
+                  ? `You have a missed ${log.call_type} call from ${peerName}`
+                  : peerName}
               </p>
               <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
                 {outgoing ? (
-                  <PhoneOutgoing className="h-3 w-3 text-violet-400" />
-                ) : missed ? (
+                  <PhoneOutgoing className={cn('h-3 w-3', isActive ? 'text-green-500' : 'text-violet-400')} />
+                ) : isMissed ? (
                   <PhoneMissed className="h-3 w-3 text-rose-400" />
                 ) : (
-                  <PhoneIncoming className="h-3 w-3 text-emerald-400" />
+                  <PhoneIncoming className={cn('h-3 w-3', isActive ? 'text-green-500' : 'text-emerald-400')} />
                 )}
-                <span>{label}</span>
+                {isActive && (
+                  <span className="relative ml-0.5 flex h-2.5 w-2.5">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-500 opacity-75" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-green-500" />
+                  </span>
+                )}
+                <span
+                  className={cn(
+                    isActive
+                      ? 'font-semibold text-green-500'
+                      : isMissed || isRejected
+                        ? 'font-semibold text-rose-400'
+                        : '',
+                  )}
+                >
+                  {statusLabel}
+                </span>
                 <span>·</span>
-                <span>{formatListTime(log.created_at)}</span>
-                {log.status === 'completed' && log.duration_seconds > 0 && (
+                <span>{formatListTime(log.started_at)}</span>
+                {log.call_type === 'video' && (
                   <>
                     <span>·</span>
-                    <span>{formatDuration(log.duration_seconds)}</span>
+                    <span>Video</span>
+                  </>
+                )}
+                {duration > 0 && (
+                  <>
+                    <span>·</span>
+                    <span>{formatDuration(duration)}</span>
                   </>
                 )}
               </p>
             </div>
             {peer && (
               <button
-                onClick={() => void startCall(peer.id, log.call_type)}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (isActive) {
+                    void openCallById(log.id)
+                  } else {
+                    void startCall(peer.id, log.call_type === 'video' ? 'video' : 'audio', log.conversation_id)
+                  }
+                }}
                 className="rounded-full p-2.5 text-violet-400 transition hover-theme"
-                title={`Call back (${log.call_type})`}
-                aria-label="Call back"
+                title={isActive ? 'Open call' : 'Call back'}
+                aria-label={isActive ? 'Open call' : 'Call back'}
               >
                 {log.call_type === 'video' ? <Video className="h-5 w-5" /> : <Phone className="h-5 w-5" />}
               </button>

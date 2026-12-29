@@ -5,6 +5,7 @@ import {
   Loader2,
   MessageSquareDashed,
   Phone,
+  PhoneMissed,
   Pin,
   Search,
   StickyNote,
@@ -193,8 +194,9 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
         <div className="flex items-center gap-0.5 sm:gap-1">
           {!isNote && (
             <>
+              {/* other.id is the receiver from conversation_members, used as call:${receiverId} */}
               <button
-                onClick={() => void startCall(other?.id || '', 'audio')}
+                onClick={() => void startCall(other?.id || '', 'audio', conv.id)}
                 disabled={!other || isBlocked}
                 className="rounded-full p-2 text-muted transition hover-theme hover:text-violet-400 disabled:opacity-40"
                 title="Voice call"
@@ -203,7 +205,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
                 <Phone className="h-5 w-5" />
               </button>
               <button
-                onClick={() => void startCall(other?.id || '', 'video')}
+                onClick={() => void startCall(other?.id || '', 'video', conv.id)}
                 disabled={!other || isBlocked}
                 className="rounded-full p-2 text-muted transition hover-theme hover:text-violet-400 disabled:opacity-40"
                 title="Video call"
@@ -320,6 +322,15 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
                 ? new Date(summary.otherLastReadAt).getTime()
                 : 0
               const isRead = isMine && (isNote || readAt >= new Date(m.created_at).getTime())
+              if (m.system_type) {
+                return (
+                  <div key={m.id} id={`msg-${m.id}`} className="my-2 flex justify-center px-4">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/25 bg-rose-500/10 px-3 py-1 text-[11px] font-medium text-rose-400">
+                      <PhoneMissed className="h-3 w-3" /> {m.body}
+                    </span>
+                  </div>
+                )
+              }
               return (
                 <div
                   key={m.id}

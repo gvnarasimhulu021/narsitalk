@@ -31,5 +31,6 @@ Import the folder as a Vite project, add the two `VITE_*` env variables, and dep
 - Bottom-right `+` FAB: case-insensitive contact search by exact email/mobile + "Personal Note (You)" self-chat
 - Home Chats / Calls bottom navigation, Calls tab with call history, top-left profile drawer with editing and Logout
 - Clean WhatsApp-style composer (paperclip menu for Images, Videos, Documents, Location + mic/send)
-- Full-screen voice/video call overlay with global incoming-call popup, accept/decline, and end-call controls
-- Direct chat links `/chat/:phoneOrEmail`, Settings & Manage Storage, Admin Dashboard, Suspended screen
+- Full-screen voice/video call overlay with global incoming-call popup, answer/reject, speaker, mute, video switch, and end-call controls
+- `calls` table call history with live green ongoing indicators, click-by-`call_id` to cut calls, missed-call alerts, unread badge, and in-chat system pills
+- Direct chat links `/chat/:phoneOrEmail`, Admin Dashboard, Suspended screen

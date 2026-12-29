@@ -65,8 +65,25 @@ create table if not exists public.messages (
   is_deleted boolean not null default false,
   edited_at timestamptz,
   expires_at timestamptz,
+  system_type text check (system_type in ('missed_voice_call', 'missed_video_call')),
+  call_id uuid,
   created_at timestamptz not null default now()
 );
+
+alter table public.messages add column if not exists system_type text;
+alter table public.messages add column if not exists call_id uuid;
+
+do $$
+begin
+  if exists (select 1 from pg_constraint where conname = 'messages_system_type_check') then
+    alter table public.messages drop constraint messages_system_type_check;
+  end if;
+  alter table public.messages add constraint messages_system_type_check
+    check (system_type in (null, 'missed_voice_call', 'missed_video_call'));
+end $$;
+
+create unique index if not exists messages_call_id_unique
+  on public.messages (call_id) where call_id is not null;
 
 -- conversations.pinned_message_id -> messages.id (added after both tables exist)
 do $$
@@ -131,6 +148,18 @@ create table if not exists public.call_logs (
   created_at timestamptz not null default now()
 );
 
+-- Live call records: one row per call, updated through its entire lifecycle
+create table if not exists public.calls (
+  id uuid primary key,
+  conversation_id uuid not null references public.conversations (id) on delete cascade,
+  caller_id uuid not null references public.profiles (id) on delete cascade,
+  receiver_id uuid not null references public.profiles (id) on delete cascade,
+  call_type text not null check (call_type in ('voice', 'video')),
+  status text not null check (status in ('calling', 'ringing', 'ongoing', 'missed', 'rejected', 'ended')),
+  started_at timestamptz not null default now(),
+  ended_at timestamptz
+);
+
 -- Allow video/document media types on databases created with the older check
 do $$
 begin
@@ -154,12 +183,16 @@ create index if not exists idx_starred_user on public.starred_messages (user_id,
 create index if not exists idx_reports_status on public.reports (status, created_at desc);
 create index if not exists idx_announcements_active on public.announcements (is_active, created_at desc);
 create index if not exists idx_call_logs_created on public.call_logs (created_at desc);
+create index if not exists idx_calls_started on public.calls (started_at desc);
+create index if not exists idx_calls_receiver_status on public.calls (receiver_id, status);
+create index if not exists idx_calls_conversation on public.calls (conversation_id, started_at desc);
 
 alter table public.messages replica identity full;
 alter table public.message_reactions replica identity full;
 alter table public.conversation_members replica identity full;
 alter table public.profiles replica identity full;
 alter table public.announcements replica identity full;
+alter table public.calls replica identity full;
 
 -- ----------------------------------------------------------------------------
 -- 3. Security-Definer Helper Functions (avoid RLS recursion)
@@ -400,6 +433,7 @@ alter table public.blocked_users enable row level security;
 alter table public.reports enable row level security;
 alter table public.announcements enable row level security;
 alter table public.call_logs enable row level security;
+alter table public.calls enable row level security;
 
 -- Helpers to drop policies if they exist (idempotent re-runs)
 create or replace function public.drop_policy_if_exists(p_table text, p_name text)
@@ -611,6 +645,21 @@ create policy "Participants create call logs"
   on public.call_logs for insert to authenticated
   with check ((caller_id = auth.uid() or callee_id = auth.uid()) and not public.is_user_banned(auth.uid()));
 
+-- CALLS
+select public.drop_policy_if_exists('calls', 'Participants read own calls');
+create policy "Participants read own calls"
+  on public.calls for select to authenticated
+  using (caller_id = auth.uid() or receiver_id = auth.uid() or public.is_admin());
+select public.drop_policy_if_exists('calls', 'Caller creates call records');
+create policy "Caller creates call records"
+  on public.calls for insert to authenticated
+  with check (caller_id = auth.uid() and not public.is_user_banned(auth.uid()));
+select public.drop_policy_if_exists('calls', 'Participants update call status');
+create policy "Participants update call status"
+  on public.calls for update to authenticated
+  using (caller_id = auth.uid() or receiver_id = auth.uid())
+  with check (caller_id = auth.uid() or receiver_id = auth.uid());
+
 -- ----------------------------------------------------------------------------
 -- 6. Supabase Realtime Publication
 -- ----------------------------------------------------------------------------
@@ -619,7 +668,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['messages', 'message_reactions', 'conversation_members', 'profiles', 'announcements', 'call_logs']
+  foreach t in array array['messages', 'message_reactions', 'conversation_members', 'profiles', 'announcements', 'call_logs', 'calls']
   loop
     if not exists (
       select 1 from pg_publication_tables
