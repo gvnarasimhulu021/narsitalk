@@ -8,11 +8,12 @@ import {
   Phone,
   Pin,
   Search,
+  StickyNote,
   Video,
   X,
 } from 'lucide-react'
 import type { ConversationSummary, Message } from '../../lib/types'
-import { displayName, formatLastSeen } from '../../lib/utils'
+import { displayName, formatLastSeen, isPersonalNote } from '../../lib/utils'
 import { useApp } from '../../context/AppContext'
 import { useCall } from '../../context/CallContext'
 import { Avatar } from '../common/Avatar'
@@ -49,6 +50,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
   const { startCall } = useCall()
   const conv = summary.conversation
   const other = summary.other
+  const isNote = isPersonalNote(summary)
 
   const [replyingTo, setReplyingTo] = useState<Message | null>(null)
   const [editing, setEditing] = useState<Message | null>(null)
@@ -120,37 +122,56 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
           onClick={() => setInfoOpen(true)}
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
-          <Avatar size="sm" profile={other} showOnline />
+          {isNote ? (
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-purple text-white ring-2 ring-[var(--border)]">
+              <StickyNote className="h-5 w-5" />
+            </span>
+          ) : (
+            <Avatar size="sm" profile={other} showOnline />
+          )}
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-sm font-semibold text-main sm:text-base">
-              {displayName(other)}
+            <h1 className="flex items-center gap-1.5 truncate text-sm font-semibold text-main sm:text-base">
+              {isNote ? (
+                <>
+                  <StickyNote className="h-4 w-4 shrink-0 text-violet-400" />
+                  <span className="truncate">Personal Note</span>
+                </>
+              ) : (
+                <span className="truncate">{displayName(other)}</span>
+              )}
             </h1>
             <p className="truncate text-[11px] text-violet-400">
-              {typingUsers.length
-                ? `${typingUsers.join(', ')} typing…`
-                : formatLastSeen(other?.last_seen, Boolean(other?.is_online))}
+              {isNote
+                ? 'Only you can see this chat'
+                : typingUsers.length
+                  ? `${typingUsers.join(', ')} typing…`
+                  : formatLastSeen(other?.last_seen, Boolean(other?.is_online))}
             </p>
           </div>
         </button>
         <div className="flex items-center gap-0.5 sm:gap-1">
-          <button
-            onClick={() => void startCall(other?.id || '', 'audio')}
-            disabled={!other || isBlocked}
-            className="rounded-full p-2 text-muted transition hover-theme hover:text-violet-400 disabled:opacity-40"
-            title="Voice call"
-            aria-label="Voice call"
-          >
-            <Phone className="h-5 w-5" />
-          </button>
-          <button
-            onClick={() => void startCall(other?.id || '', 'video')}
-            disabled={!other || isBlocked}
-            className="rounded-full p-2 text-muted transition hover-theme hover:text-violet-400 disabled:opacity-40"
-            title="Video call"
-            aria-label="Video call"
-          >
-            <Video className="h-5 w-5" />
-          </button>
+          {!isNote && (
+            <>
+              <button
+                onClick={() => void startCall(other?.id || '', 'audio')}
+                disabled={!other || isBlocked}
+                className="rounded-full p-2 text-muted transition hover-theme hover:text-violet-400 disabled:opacity-40"
+                title="Voice call"
+                aria-label="Voice call"
+              >
+                <Phone className="h-5 w-5" />
+              </button>
+              <button
+                onClick={() => void startCall(other?.id || '', 'video')}
+                disabled={!other || isBlocked}
+                className="rounded-full p-2 text-muted transition hover-theme hover:text-violet-400 disabled:opacity-40"
+                title="Video call"
+                aria-label="Video call"
+              >
+                <Video className="h-5 w-5" />
+              </button>
+            </>
+          )}
           <button
             onClick={() => {
               setSearchOpen((v) => !v)
@@ -248,12 +269,14 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
               <MessageSquareDashed className="h-7 w-7" />
             </div>
             <p className="text-sm font-semibold text-main">
-              {searchText ? 'No matching messages' : 'No messages yet'}
+              {searchText ? 'No matching messages' : isNote ? 'Your Personal Note is empty' : 'No messages yet'}
             </p>
             <p className="mt-1 text-xs text-muted">
               {searchText
                 ? 'Try another search term'
-                : 'Say hello! Messages are end-to-end encrypted in transit.'}
+                : isNote
+                  ? 'Save reminders, links, or thoughts here — only you can see them.'
+                  : 'Say hello! Messages are end-to-end encrypted in transit.'}
             </p>
           </div>
         ) : (
@@ -263,7 +286,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
               const readAt = summary.otherLastReadAt
                 ? new Date(summary.otherLastReadAt).getTime()
                 : 0
-              const isRead = isMine && readAt >= new Date(m.created_at).getTime()
+              const isRead = isMine && (isNote || readAt >= new Date(m.created_at).getTime())
               return (
                 <div
                   key={m.id}

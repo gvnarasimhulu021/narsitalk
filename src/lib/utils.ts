@@ -15,6 +15,15 @@ export function displayName(profile: Pick<ProfileLike, 'display_name' | 'email'>
   return profile.email?.split('@')[0] || 'NarsiTalk user'
 }
 
+/** A conversation with only the current user as a member is a Personal Note. */
+export function isPersonalNote(summary: { memberCount: number }): boolean {
+  return summary.memberCount <= 1
+}
+
+export function isDuplicateKeyError(error: { code?: string; message?: string } | null | undefined): boolean {
+  return error?.code === '23505' || /duplicate key|already exists|unique constraint/i.test(error?.message || '')
+}
+
 interface ProfileLike {
   display_name: string | null
   email: string | null

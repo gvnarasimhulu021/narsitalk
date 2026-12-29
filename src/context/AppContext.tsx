@@ -22,7 +22,7 @@ import type {
   Report,
   StarredMessage,
 } from '../lib/types'
-import { digitsOnly, isExpired, normalizePhone } from '../lib/utils'
+import { digitsOnly, isDuplicateKeyError, isExpired, isPersonalNote, normalizePhone } from '../lib/utils'
 import { useAuth } from './AuthContext'
 
 export interface ToastItem {
@@ -80,6 +80,10 @@ interface AppValue {
   unblockUser: (userId: string) => Promise<void>
   reportContent: (reportedUserId: string, reason: string, messageId?: string | null) => Promise<void>
   startOrOpenDirectChat: (identifier: string) => Promise<string | null>
+  startChatWithProfile: (target: Profile) => Promise<string | null>
+  openPersonalNote: () => Promise<string | null>
+  searchContacts: (query: string) => Promise<Profile[]>
+  isProfileIdentifierTaken: (input: { email?: string | null; phone?: string | null }) => Promise<boolean>
   getProfile: (userId: string) => Promise<Profile | null>
   uploadAvatar: (file: File) => Promise<string>
   getMyMediaUsage: () => Promise<Array<{ conversationId: string; bytes: number; count: number }>>
@@ -92,6 +96,16 @@ type MessageWithReactions = Message & { message_reactions?: Reaction[] }
 
 function expiredOrClause(): string {
   return `expires_at.is.null,expires_at.gt.${new Date().toISOString()}`
+}
+
+/** Remove characters that would break a PostgREST .or() filter expression. */
+function orQueryTerm(raw: string): string {
+  const trimmed = raw.trim().replace(/[%,"'()\\*]/g, '').trim()
+  return /^[+\d\s-]+$/.test(trimmed) ? trimmed.replace(/[\s-]/g, '') : trimmed
+}
+
+function contactOrClause(term: string): string {
+  return `email.ilike.%${term}%,phone.ilike.%${term}%`
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -220,8 +234,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       )
       const otherByConv = new Map<string, Profile | null>()
       const otherReadByConv = new Map<string, string | null>()
+      const memberCountByConv = new Map<string, number>()
       const allProfiles: Profile[] = []
       for (const m of (allMembersRes.data || []) as unknown as ConversationMember[]) {
+        memberCountByConv.set(
+          m.conversation_id,
+          (memberCountByConv.get(m.conversation_id) || 0) + 1,
+        )
         if (m.profiles) {
           allProfiles.push(m.profiles)
           if (m.user_id !== userId) {
@@ -258,7 +277,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           },
           member,
           other: otherByConv.get(member.conversation_id) || null,
-          otherLastReadAt: otherReadByConv.get(member.conversation_id) || null,
+          memberCount: memberCountByConv.get(member.conversation_id) || 1,
+          otherLastReadAt:
+            otherReadByConv.get(member.conversation_id) ||
+            ((memberCountByConv.get(member.conversation_id) || 1) <= 1
+              ? member.last_read_at
+              : null),
           lastMessage,
           unreadCount,
         }
@@ -868,51 +892,58 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return (data as Profile) || null
   }, [profilesById, cacheProfiles])
 
-  const startOrOpenDirectChat = useCallback(
-    async (identifier: string): Promise<string | null> => {
-      const clean = decodeURIComponent(identifier).trim()
+  /** Case-insensitive contact lookup by email or mobile number. */
+  const searchContacts = useCallback(async (query: string): Promise<Profile[]> => {
+    const q = orQueryTerm(query)
+    if (!q) return []
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .or(contactOrClause(q))
+      .limit(30)
+    if (error) {
+      notify('Could not search contacts', 'error')
+      return []
+    }
+    return (data || []) as Profile[]
+  }, [notify])
+
+  /** Returns true when the email or mobile is already used by another profile. */
+  const isProfileIdentifierTaken = useCallback(
+    async (input: { email?: string | null; phone?: string | null }): Promise<boolean> => {
+      const email = input.email?.trim().toLowerCase() || ''
+      const phone = input.phone?.trim() || ''
+      const phoneDigits = phone ? digitsOnly(normalizePhone(phone)) : ''
+      const terms = [email, phoneDigits || phone].map(orQueryTerm).filter(Boolean)
+      if (!terms.length) return false
+      const { data } = await supabase
+        .from('profiles')
+        .select('id, email, phone')
+        .or(terms.map(contactOrClause).join(','))
+        .limit(100)
+      return ((data || []) as Array<{ id: string; email: string | null; phone: string | null }>).some(
+        (p) =>
+          p.id !== meRef.current &&
+          ((email && p.email?.trim().toLowerCase() === email) ||
+            (phoneDigits && p.phone && digitsOnly(normalizePhone(p.phone)) === phoneDigits)),
+      )
+    },
+    [],
+  )
+
+  const findOrCreateDirectChat = useCallback(
+    async (targetId: string): Promise<string | null> => {
       const userId = meRef.current
-      if (!userId || !clean) return null
-
-      let target: Profile | null = null
-      if (clean.includes('@')) {
-        const { data } = await supabase
-          .from('profiles')
-          .select('*')
-          .ilike('email', clean)
-          .maybeSingle()
-        target = (data as Profile) || null
-      } else {
-        const digits = digitsOnly(normalizePhone(clean))
-        if (digits.length >= 5) {
-          const { data } = await supabase
-            .from('profiles')
-            .select('*')
-            .not('phone', 'is', null)
-            .ilike('phone', `%${digits}%`)
-            .limit(100)
-          target =
-            ((data || []) as Profile[]).find(
-              (p) => p.phone && digitsOnly(p.phone) === digits,
-            ) || null
-        }
-      }
-
-      if (!target) {
-        notify(`No NarsiTalk account found for "${clean}"`, 'error')
-        return null
-      }
-      if (target.id === userId) {
-        notify('You cannot start a chat with yourself', 'error')
-        return null
-      }
-      if (blockedIds.includes(target.id)) {
+      if (!userId || !targetId) return null
+      const isSelf = targetId === userId
+      if (!isSelf && blockedIds.includes(targetId)) {
         notify('You blocked this user. Unblock them in Settings to chat.', 'error')
         return null
       }
-      cacheProfiles([target])
 
-      const existing = summaries.find((s) => s.other?.id === target?.id)
+      const existing = summaries.find((s) =>
+        isSelf ? isPersonalNote(s) : s.memberCount >= 2 && s.other?.id === targetId,
+      )
       if (existing) return existing.conversation.id
 
       const { data: created, error: createError } = await supabase
@@ -925,19 +956,99 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return null
       }
       const convId = (created as Conversation).id
-      const { error: memberError } = await supabase.from('conversation_members').insert([
-        { conversation_id: convId, user_id: userId },
-        { conversation_id: convId, user_id: target.id },
-      ])
+      const members = isSelf
+        ? [{ conversation_id: convId, user_id: userId }]
+        : [
+            { conversation_id: convId, user_id: userId },
+            { conversation_id: convId, user_id: targetId },
+          ]
+      const { error: memberError } = await supabase.from('conversation_members').insert(members)
       if (memberError) {
         await supabase.from('conversations').delete().eq('id', convId)
+        if (isDuplicateKeyError(memberError)) {
+          await refreshChats()
+          const { data: mine } = await supabase
+            .from('conversation_members')
+            .select('conversation_id')
+            .eq('user_id', userId)
+          const convs = (mine || []).map((m) => m.conversation_id)
+          if (convs.length) {
+            const { data: allMembers } = await supabase
+              .from('conversation_members')
+              .select('conversation_id, user_id')
+              .in('conversation_id', convs)
+            const byConv = new Map<string, string[]>()
+            for (const row of allMembers || []) {
+              byConv.set(row.conversation_id, [
+                ...(byConv.get(row.conversation_id) || []),
+                row.user_id,
+              ])
+            }
+            for (const [id, ids] of byConv) {
+              if (
+                isSelf
+                  ? ids.length === 1 && ids[0] === userId
+                  : ids.length >= 2 && ids.includes(targetId)
+              ) {
+                return id
+              }
+            }
+          }
+        }
         notify(memberError.message.includes('blocked') ? 'Messaging is blocked' : memberError.message, 'error')
         return null
       }
       await refreshChats()
       return convId
     },
-    [summaries, blockedIds, cacheProfiles, refreshChats, notify],
+    [summaries, blockedIds, refreshChats, notify],
+  )
+
+  const openPersonalNote = useCallback(
+    () => findOrCreateDirectChat(meRef.current || ''),
+    [findOrCreateDirectChat],
+  )
+
+  const startChatWithProfile = useCallback(
+    async (target: Profile): Promise<string | null> => {
+      cacheProfiles([target])
+      return findOrCreateDirectChat(target.id)
+    },
+    [cacheProfiles, findOrCreateDirectChat],
+  )
+
+  const startOrOpenDirectChat = useCallback(
+    async (identifier: string): Promise<string | null> => {
+      const clean = decodeURIComponent(identifier).trim()
+      const userId = meRef.current
+      if (!userId || !clean) return null
+      const q = orQueryTerm(clean)
+      if (!q) return null
+
+      const { data } = await supabase
+        .from('profiles')
+        .select('*')
+        .or(contactOrClause(q))
+        .limit(100)
+      const candidates = (data || []) as Profile[]
+      const cleanLower = clean.toLowerCase()
+      let target: Profile | null =
+        candidates.find((p) => p.email?.trim().toLowerCase() === cleanLower) || null
+      const digits = digitsOnly(normalizePhone(clean))
+      if (!target && digits.length >= 5) {
+        target =
+          candidates.find((p) => p.phone && digitsOnly(normalizePhone(p.phone)) === digits) ||
+          candidates.find((p) => p.phone && digitsOnly(normalizePhone(p.phone)).endsWith(digits)) ||
+          null
+      }
+
+      if (!target) {
+        notify(`No NarsiTalk account found for "${clean}"`, 'error')
+        return null
+      }
+      return findOrCreateDirectChat(target.id)
+    },
+    [findOrCreateDirectChat, notify],
   )
 
   const uploadAvatar = useCallback(
@@ -1055,6 +1166,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     unblockUser,
     reportContent,
     startOrOpenDirectChat,
+    startChatWithProfile,
+    openPersonalNote,
+    searchContacts,
+    isProfileIdentifierTaken,
     getProfile,
     uploadAvatar,
     getMyMediaUsage,

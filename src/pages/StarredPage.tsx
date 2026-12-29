@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, Star, Trash2 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
-import { displayName, formatListTime } from '../lib/utils'
+import { displayName, formatListTime, isPersonalNote } from '../lib/utils'
 import { renderFormattedText } from '../lib/formatText'
 import { getMediaUrl } from '../lib/storage'
 
@@ -56,7 +56,7 @@ export function StarredPage() {
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-violet-400">
-                        {conv ? displayName(conv.other) : 'Chat'}
+                        {conv ? (isPersonalNote(conv) ? 'Personal Note' : displayName(conv.other)) : 'Chat'}
                       </span>
                       <span className="text-muted">{formatListTime(m.created_at)}</span>
                     </div>

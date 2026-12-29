@@ -10,11 +10,12 @@ import {
   Phone,
   ShieldCheck,
   Star,
+  StickyNote,
   Video,
   X,
 } from 'lucide-react'
 import type { ConversationSummary, Message } from '../../lib/types'
-import { DISAPPEAR_OPTIONS, cn, displayName, formatLastSeen, formatListTime } from '../../lib/utils'
+import { DISAPPEAR_OPTIONS, cn, displayName, formatLastSeen, formatListTime, isPersonalNote } from '../../lib/utils'
 import { getMediaUrl } from '../../lib/storage'
 import { useApp } from '../../context/AppContext'
 import { useAuth } from '../../context/AuthContext'
@@ -52,6 +53,7 @@ export function ChatInfoDrawer({
   const [pinModal, setPinModal] = useState(false)
   const [reportModal, setReportModal] = useState(false)
   const other = summary.other
+  const isNote = isPersonalNote(summary)
   const isBlocked = other ? blockedIds.includes(other.id) : false
   const sharedImages = messages.filter(
     (m) => m.media_type === 'image' && m.media_url && !m.is_view_once && !m.is_deleted,
@@ -71,50 +73,66 @@ export function ChatInfoDrawer({
 
       <div className="scrollbar-thin flex-1 overflow-y-auto">
         <div className="flex flex-col items-center px-5 py-7 text-center">
-          <Avatar size="xl" profile={other} showOnline />
-          <h2 className="mt-3 text-xl font-bold text-main">{displayName(other)}</h2>
+          {isNote ? (
+            <span className="flex h-28 w-28 items-center justify-center rounded-full bg-gradient-purple text-white ring-2 ring-[var(--border)]">
+              <StickyNote className="h-12 w-12" />
+            </span>
+          ) : (
+            <Avatar size="xl" profile={other} showOnline />
+          )}
+          <h2 className="mt-3 text-xl font-bold text-main">
+            {isNote ? 'Personal Note' : displayName(other)}
+          </h2>
           <p className="mt-1 text-xs text-violet-400">
-            {formatLastSeen(other?.last_seen, Boolean(other?.is_online))}
+            {isNote
+              ? 'Only you can see this chat'
+              : formatLastSeen(other?.last_seen, Boolean(other?.is_online))}
           </p>
-          {other?.about && <p className="mt-2 text-sm text-muted">“{other.about}”</p>}
-          <div className="mt-5 flex gap-2">
-            <button
-              onClick={() => onStartCall('audio')}
-              className="flex items-center gap-2 rounded-xl bg-gradient-purple px-4 py-2 text-xs font-semibold text-white"
-            >
-              <Phone className="h-4 w-4" /> Voice
-            </button>
-            <button
-              onClick={() => onStartCall('video')}
-              className="flex items-center gap-2 rounded-xl border border-theme surface-2 px-4 py-2 text-xs font-semibold text-violet-400 hover-theme"
-            >
-              <Video className="h-4 w-4" /> Video
-            </button>
-          </div>
+          {!isNote && other?.about && <p className="mt-2 text-sm text-muted">“{other.about}”</p>}
+          {!isNote && (
+            <div className="mt-5 flex gap-2">
+              <button
+                onClick={() => onStartCall('audio')}
+                className="flex items-center gap-2 rounded-xl bg-gradient-purple px-4 py-2 text-xs font-semibold text-white"
+              >
+                <Phone className="h-4 w-4" /> Voice
+              </button>
+              <button
+                onClick={() => onStartCall('video')}
+                className="flex items-center gap-2 rounded-xl border border-theme surface-2 px-4 py-2 text-xs font-semibold text-violet-400 hover-theme"
+              >
+                <Video className="h-4 w-4" /> Video
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="space-y-4 border-t border-theme px-4 py-5 text-sm">
-          <div>
-            <p className="mb-1 text-[11px] uppercase tracking-wider text-muted">Contact</p>
-            <p className="text-main">{other?.email || '—'}</p>
-            {other?.phone && <p className="text-muted">{other.phone}</p>}
-          </div>
+          {!isNote && (
+            <div>
+              <p className="mb-1 text-[11px] uppercase tracking-wider text-muted">Contact</p>
+              <p className="text-main">{other?.email || '—'}</p>
+              {other?.phone && <p className="text-muted">{other.phone}</p>}
+            </div>
+          )}
 
-          <button
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(directLink)
-                notify('Direct chat link copied', 'success')
-              } catch {
-                notify('Could not copy link', 'error')
-              }
-            }}
-            className="flex w-full items-center gap-3 rounded-xl border border-theme surface-2 px-3 py-2.5 text-left transition hover-theme"
-          >
-            <Link2 className="h-4 w-4 text-violet-400" />
-            <span className="flex-1 text-main">Copy direct chat link</span>
-            <Copy className="h-3.5 w-3.5 text-muted" />
-          </button>
+          {!isNote && (
+            <button
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(directLink)
+                  notify('Direct chat link copied', 'success')
+                } catch {
+                  notify('Could not copy link', 'error')
+                }
+              }}
+              className="flex w-full items-center gap-3 rounded-xl border border-theme surface-2 px-3 py-2.5 text-left transition hover-theme"
+            >
+              <Link2 className="h-4 w-4 text-violet-400" />
+              <span className="flex-1 text-main">Copy direct chat link</span>
+              <Copy className="h-3.5 w-3.5 text-muted" />
+            </button>
+          )}
 
           <button
             onClick={onOpenStars}

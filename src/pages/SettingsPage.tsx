@@ -18,7 +18,7 @@ import { useAuth } from '../context/AuthContext'
 import { useApp } from '../context/AppContext'
 import { useTheme } from '../context/ThemeContext'
 import { supabase } from '../lib/supabase'
-import { displayName, formatBytes, STORAGE_LIMIT_BYTES } from '../lib/utils'
+import { displayName, formatBytes, isDuplicateKeyError, isPersonalNote, STORAGE_LIMIT_BYTES } from '../lib/utils'
 import { Avatar } from '../components/common/Avatar'
 import { Modal } from '../components/common/Modal'
 import { PinModal } from '../components/common/PinModal'
@@ -39,6 +39,7 @@ export function SettingsPage() {
     deleteMyMedia,
     notify,
     refreshChats,
+    isProfileIdentifierTaken,
   } = useApp()
   const { theme, toggleTheme } = useTheme()
   const navigate = useNavigate()
@@ -101,18 +102,23 @@ export function SettingsPage() {
     }
     setSaving(true)
     try {
+      const cleanedPhone = phone.trim() ? phone.trim().replace(/[^\d+]/g, '') : null
+      if (await isProfileIdentifierTaken({ email: profile?.email, phone: cleanedPhone })) {
+        notify('This email/mobile number is already registered', 'error')
+        return
+      }
       await updateProfile({
         display_name: name,
         about: about.trim() || null,
-        phone: phone.trim() ? phone.trim().replace(/[^\d+]/g, '') : null,
+        phone: cleanedPhone,
       })
       await refreshChats()
       notify('Profile saved', 'success')
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not save'
       notify(
-        msg.includes('duplicate') || msg.includes('unique')
-          ? 'That phone number belongs to another account'
+        isDuplicateKeyError(err as { code?: string; message?: string } | null)
+          ? 'This email/mobile number is already registered'
           : msg,
         'error',
       )
@@ -327,7 +333,7 @@ export function SettingsPage() {
                       <Avatar size="xs" profile={conv?.other} />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-xs font-medium text-main">
-                          {conv ? displayName(conv.other) : 'Chat'}
+                          {conv ? (isPersonalNote(conv) ? 'Personal Note' : displayName(conv.other)) : 'Chat'}
                         </p>
                         <p className="text-[10px] text-muted">
                           {entry.count} file{entry.count === 1 ? '' : 's'} · {formatBytes(entry.bytes)}

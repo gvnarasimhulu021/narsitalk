@@ -2,12 +2,13 @@ import { useRef, useState } from 'react'
 import { Camera, Loader2, UserRound } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useApp } from '../context/AppContext'
+import { isDuplicateKeyError } from '../lib/utils'
 import { Avatar } from '../components/common/Avatar'
 import { AppLogo } from '../components/common/AppLogo'
 
 export function OnboardingPage() {
   const { profile, updateProfile, signOut } = useAuth()
-  const { uploadAvatar } = useApp()
+  const { uploadAvatar, isProfileIdentifierTaken } = useApp()
   const [displayName, setDisplayName] = useState(profile?.display_name || '')
   const [phone, setPhone] = useState(profile?.phone || '')
   const [about, setAbout] = useState(profile?.about || '')
@@ -48,6 +49,10 @@ export function OnboardingPage() {
     setBusy(true)
     setError('')
     try {
+      if (await isProfileIdentifierTaken({ email: profile?.email, phone: cleanedPhone })) {
+        setError('This email/mobile number is already registered')
+        return
+      }
       await updateProfile({
         display_name: name,
         phone: cleanedPhone,
@@ -57,8 +62,8 @@ export function OnboardingPage() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not save profile'
       setError(
-        msg.includes('duplicate') || msg.includes('unique')
-          ? 'That phone number is already registered to another account'
+        isDuplicateKeyError(err as { code?: string; message?: string } | null)
+          ? 'This email/mobile number is already registered'
           : msg,
       )
     } finally {

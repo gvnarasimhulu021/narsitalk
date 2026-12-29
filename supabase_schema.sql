@@ -9,7 +9,7 @@
 
 create table if not exists public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
-  email text,
+  email text unique,
   phone text unique,
   display_name text,
   avatar_url text,
@@ -22,6 +22,16 @@ create table if not exists public.profiles (
   banned_reason text,
   created_at timestamptz not null default now()
 );
+
+-- Enforce unique email on databases created before this constraint existed
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'profiles_email_key'
+  ) then
+    alter table public.profiles add constraint profiles_email_key unique (email);
+  end if;
+end $$;
 
 create table if not exists public.conversations (
   id uuid primary key default gen_random_uuid(),

@@ -96,6 +96,7 @@ export interface ConversationSummary {
   conversation: Conversation
   member: ConversationMember
   other: Profile | null
+  memberCount: number
   otherLastReadAt: string | null
   lastMessage: Message | null
   unreadCount: number

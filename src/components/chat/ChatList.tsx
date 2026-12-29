@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Loader2,
   Lock,
   LogOut,
   Moon,
@@ -11,16 +12,19 @@ import {
   Settings,
   Shield,
   Star,
+  StickyNote,
   Sun,
   UserPlus,
   X,
 } from 'lucide-react'
+import type { Profile } from '../../lib/types'
 import { useApp } from '../../context/AppContext'
 import { useAuth } from '../../context/AuthContext'
 import { useTheme } from '../../context/ThemeContext'
-import { cn, displayName, formatLastSeen, formatListTime } from '../../lib/utils'
+import { cn, displayName, formatLastSeen, formatListTime, isPersonalNote } from '../../lib/utils'
 import { AppLogo } from '../common/AppLogo'
 import { Avatar } from '../common/Avatar'
+import { Modal } from '../common/Modal'
 import { PinModal } from '../common/PinModal'
 
 interface ChatListProps {
@@ -45,6 +49,9 @@ export function ChatList({
     unlockLockedFolder,
     relockLockedFolder,
     startOrOpenDirectChat,
+    startChatWithProfile,
+    openPersonalNote,
+    searchContacts,
     notify,
   } = useApp()
   const { profile, isAdmin, signOut } = useAuth()
@@ -52,11 +59,50 @@ export function ChatList({
 
   const [search, setSearch] = useState('')
   const [tab, setTab] = useState<'all' | 'unread'>('all')
-  const [showNewChat, setShowNewChat] = useState(false)
+  const [newChatOpen, setNewChatOpen] = useState(false)
   const [directInput, setDirectInput] = useState('')
+  const [contacts, setContacts] = useState<Profile[]>([])
+  const [searching, setSearching] = useState(false)
+  const [modalError, setModalError] = useState('')
   const [starting, setStarting] = useState(false)
   const [pinOpen, setPinOpen] = useState(false)
   const [folderExpanded, setFolderExpanded] = useState(false)
+
+  const closeNewChat = () => {
+    setNewChatOpen(false)
+    setDirectInput('')
+    setContacts([])
+    setModalError('')
+  }
+
+  useEffect(() => {
+    if (!newChatOpen) return
+    const q = directInput.trim()
+    if (!q) {
+      setContacts([])
+      setModalError('')
+      setSearching(false)
+      return
+    }
+    setSearching(true)
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void searchContacts(q)
+        .then((list) => {
+          if (!cancelled) {
+            setContacts(list)
+            setSearching(false)
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setSearching(false)
+        })
+    }, 250)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [directInput, newChatOpen, searchContacts])
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -64,7 +110,7 @@ export function ChatList({
       if (tab === 'unread' && s.unreadCount === 0) return false
       if (!q) return true
       return (
-        displayName(s.other).toLowerCase().includes(q) ||
+        (isPersonalNote(s) ? 'personal note' : displayName(s.other).toLowerCase()).includes(q) ||
         (s.other?.email || '').toLowerCase().includes(q) ||
         (s.other?.phone || '').toLowerCase().includes(q) ||
         (s.lastMessage?.body || '').toLowerCase().includes(q)
@@ -80,11 +126,36 @@ export function ChatList({
     const value = directInput.trim()
     if (!value || starting) return
     setStarting(true)
+    setModalError('')
     const id = await startOrOpenDirectChat(value)
     setStarting(false)
     if (id) {
-      setDirectInput('')
-      setShowNewChat(false)
+      closeNewChat()
+      onSelect(id)
+    } else {
+      setModalError(`No NarsiTalk account found for "${value}"`)
+    }
+  }
+
+  const handleSelectContact = async (target: Profile) => {
+    if (starting) return
+    setStarting(true)
+    setModalError('')
+    const id = await startChatWithProfile(target)
+    setStarting(false)
+    if (id) {
+      closeNewChat()
+      onSelect(id)
+    }
+  }
+
+  const handlePersonalNote = async () => {
+    if (starting) return
+    setStarting(true)
+    const id = await openPersonalNote()
+    setStarting(false)
+    if (id) {
+      closeNewChat()
       onSelect(id)
     }
   }
@@ -129,14 +200,6 @@ export function ChatList({
               <Shield className="h-4 w-4" />
             </button>
           )}
-          <button
-            onClick={() => setShowNewChat((v) => !v)}
-            className="rounded-full p-2 text-muted transition hover-theme hover:text-violet-400"
-            title="New chat by phone or email"
-            aria-label="New chat"
-          >
-            {showNewChat ? <X className="h-4 w-4" /> : <UserPlus className="h-4 w-4" />}
-          </button>
         </div>
       </div>
 
@@ -157,34 +220,6 @@ export function ChatList({
           )}
         </div>
       </div>
-
-      {/* Direct chat link input */}
-      {showNewChat && (
-        <div className="mx-3.5 mb-2 rounded-xl border border-violet-500/30 bg-violet-500/[0.07] p-2.5 animate-fade-in">
-          <p className="mb-1.5 text-[11px] font-semibold text-violet-400">
-            Start a direct chat by phone or email
-          </p>
-          <div className="flex gap-1.5">
-            <input
-              autoFocus
-              value={directInput}
-              onChange={(e) => setDirectInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleDirectStart()
-              }}
-              placeholder="9876543210 or name@example.com"
-              className="surface-2 min-w-0 flex-1 rounded-lg border border-theme px-2.5 py-2 text-xs text-main outline-none focus:border-violet-500"
-            />
-            <button
-              onClick={() => void handleDirectStart()}
-              disabled={starting || !directInput.trim()}
-              className="flex items-center gap-1 rounded-lg bg-gradient-purple px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" /> Start
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Tabs */}
       <div className="flex border-b border-theme px-3.5">
@@ -276,7 +311,7 @@ export function ChatList({
       </div>
 
       {/* Bottom profile bar */}
-      <div className="flex items-center gap-2.5 border-t border-theme px-3.5 py-2.5">
+      <div className="flex items-center gap-2.5 border-t border-theme py-2.5 pl-20 pr-3.5">
         <Avatar size="sm" profile={profile} showOnline />
         <div className="min-w-0 flex-1">
           <p className="truncate text-xs font-semibold text-main">{displayName(profile)}</p>
@@ -299,6 +334,110 @@ export function ChatList({
           <LogOut className="h-4 w-4" />
         </button>
       </div>
+
+      {/* Fixed new-chat FAB */}
+      <button
+        onClick={() => setNewChatOpen(true)}
+        className="fixed bottom-6 left-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-[#7C3AED] text-white shadow-xl shadow-violet-950/50 transition hover:bg-[#8B5CF6] active:scale-95"
+        title="New chat"
+        aria-label="New chat"
+      >
+        <Plus className="h-7 w-7" />
+      </button>
+
+      <Modal open={newChatOpen} onClose={closeNewChat} title="New chat">
+        <div className="p-4 sm:p-5">
+          <div className="flex items-center gap-2 rounded-xl border border-theme surface-2 px-3 py-2.5 focus-within:border-violet-500">
+            <Search className="h-4 w-4 shrink-0 text-violet-400" />
+            <input
+              autoFocus
+              value={directInput}
+              onChange={(e) => setDirectInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleDirectStart()
+              }}
+              placeholder="Search exact email or mobile number"
+              className="min-w-0 flex-1 bg-transparent text-sm text-main outline-none placeholder:text-muted"
+            />
+            {directInput && (
+              <button
+                onClick={() => setDirectInput('')}
+                className="text-muted hover:text-main"
+                aria-label="Clear search"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          <button
+            onClick={() => void handlePersonalNote()}
+            disabled={starting}
+            className="mt-3 flex w-full items-center gap-3 rounded-xl border border-violet-500/30 bg-violet-500/10 px-3 py-3 text-left transition hover:bg-violet-500/20 disabled:opacity-50"
+          >
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-purple text-white">
+              <StickyNote className="h-5 w-5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-semibold text-main">Personal Note (You)</span>
+              <span className="block text-[11px] text-muted">A private space just for yourself</span>
+            </span>
+          </button>
+
+          <div className="mt-4">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
+              {directInput.trim() ? 'Matching contacts' : 'Find a contact'}
+            </p>
+            {searching ? (
+              <div className="flex justify-center py-4">
+                <Loader2 className="h-5 w-5 animate-spin text-violet-400" />
+              </div>
+            ) : contacts.length ? (
+              <div className="scrollbar-thin max-h-72 space-y-1 overflow-y-auto">
+                {contacts.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => void handleSelectContact(p)}
+                    disabled={starting}
+                    className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover-theme disabled:opacity-50"
+                  >
+                    <Avatar size="sm" profile={p} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-main">
+                        {displayName(p)}
+                      </span>
+                      <span className="block truncate text-[11px] text-muted">
+                        {[p.email, p.phone].filter(Boolean).join(' · ') || 'NarsiTalk user'}
+                      </span>
+                    </span>
+                    {p.id === profile?.id && (
+                      <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-[10px] font-semibold text-violet-400">
+                        You
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            ) : directInput.trim() ? (
+              <div className="rounded-xl border border-theme surface-2 px-3 py-4 text-center">
+                <p className="text-xs text-muted">No matching contacts found.</p>
+                <button
+                  onClick={() => void handleDirectStart()}
+                  disabled={starting}
+                  className="mt-2 text-xs font-semibold text-violet-400 hover:text-violet-300 disabled:opacity-50"
+                >
+                  Start chat by exact email/mobile instead
+                </button>
+              </div>
+            ) : (
+              <p className="rounded-xl border border-theme surface-2 px-3 py-4 text-center text-xs text-muted">
+                Type an exact email or mobile number to start a chat.
+              </p>
+            )}
+            {modalError && <p className="mt-2 text-xs text-rose-400">{modalError}</p>}
+          </div>
+        </div>
+      </Modal>
 
       <PinModal
         open={pinOpen}
@@ -328,6 +467,7 @@ function ChatRow({
   onClick: () => void
 }) {
   const { lastMessage, other, unreadCount, conversation, member } = summary
+  const isNote = isPersonalNote(summary)
   const preview = lastMessage
     ? lastMessage.is_deleted
       ? 'This message was deleted'
@@ -341,8 +481,10 @@ function ChatRow({
             ? '🎤 Voice note'
             : lastMessage.media_type === 'location'
               ? '📍 Live location'
-              : `${lastMessage.sender_id === member.user_id ? 'You: ' : ''}${lastMessage.body}`
-    : 'No messages yet'
+              : `${!isNote && lastMessage.sender_id === member.user_id ? 'You: ' : ''}${lastMessage.body}`
+    : isNote
+      ? 'Only you can see this'
+      : 'No messages yet'
 
   return (
     <button
@@ -352,10 +494,25 @@ function ChatRow({
         active ? 'bg-violet-500/15 border-l-2 border-violet-500' : 'border-l-2 border-transparent hover-theme',
       )}
     >
-      <Avatar size="md" profile={other} showOnline />
+      {isNote ? (
+        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-purple text-white ring-2 ring-[var(--border)]">
+          <StickyNote className="h-5 w-5" />
+        </span>
+      ) : (
+        <Avatar size="md" profile={other} showOnline />
+      )}
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-sm font-semibold text-main">{displayName(other)}</span>
+          <span className="flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold text-main">
+            {isNote ? (
+              <>
+                <StickyNote className="h-3.5 w-3.5 shrink-0 text-violet-400" />
+                <span className="truncate">Personal Note</span>
+              </>
+            ) : (
+              <span className="truncate">{displayName(other)}</span>
+            )}
+          </span>
           <span className="shrink-0 text-[10px] text-muted">
             {formatListTime(lastMessage?.created_at || conversation.updated_at)}
           </span>

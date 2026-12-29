@@ -28,4 +28,5 @@ Import the folder as a Vite project, add the two `VITE_*` env variables, and dep
 - Voice notes (`.webm`, 1x / 1.5x / 2x playback), image compression with HD toggle, View Once photos
 - Leaflet live location sharing, PIN-protected Locked Chats, disappearing messages, block & report
 - 1-on-1 WebRTC voice & video calls over Supabase Realtime Broadcast (optional `VITE_METERED_TURN_API_KEY` for TURN)
+- Bottom-left `+` FAB: case-insensitive contact search by exact email/mobile + "Personal Note (You)" self-chat
 - Direct chat links `/chat/:phoneOrEmail`, Settings & Manage Storage, Admin Dashboard, Suspended screen
