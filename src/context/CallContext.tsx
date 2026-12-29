@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import type { RealtimeChannel } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 import type {
   CallLogStatus,
@@ -76,7 +77,7 @@ function syncCallIdToUrl(callId: string | null) {
     else url.searchParams.delete('call_id')
     window.history.replaceState(null, '', url.pathname + url.search + url.hash)
   } catch {
-    // ignore URL errors in non-browser contexts
+    // ignore URL errors
   }
 }
 
@@ -121,7 +122,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [missedCalls, setMissedCalls] = useState<CallRecord[]>([])
   const [seenMissedIds, setSeenMissedIds] = useState<Set<string>>(() => {
     try {
-      return new Set(JSON.parse(localStorage.getItem(`narsitalk-seen-missed:${me || ''}`) || '[]') as string[])
+      return new Set(
+        JSON.parse(localStorage.getItem(`narsitalk-seen-missed:${me || ''}`) || '[]') as string[],
+      )
     } catch {
       return new Set()
     }
@@ -132,11 +135,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const localRef = useRef<MediaStream | null>(null)
   const remoteRef = useRef<MediaStream | null>(null)
   const pendingIce = useRef<RTCIceCandidateInit[]>([])
-  const outboundChannels = useRef<Map<string, ReturnType<typeof supabase.channel>>>(new Map())
+  const outboundChannels = useRef<
+    Map<string, { channel: RealtimeChannel; ready: Promise<void> }>
+  >(new Map())
   const ringTimer = useRef<number | null>(null)
   const durationTimer = useRef<number | null>(null)
   const offerRef = useRef<RTCSessionDescriptionInit | null>(null)
   const missedAlertHandled = useRef<Set<string>>(new Set())
+  const answeredHandled = useRef<Set<string>>(new Set())
+  const incomingDbHandled = useRef<Set<string>>(new Set())
   const remoteProfileNameRef = useRef<string | null>(null)
 
   callRef.current = call
@@ -144,7 +151,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const readCall = useCallback((): ActiveCall | null => callRef.current, [])
 
-  // Global call status
   const callStatus: GlobalCallStatus = !call
     ? 'idle'
     : call.status === 'incoming'
@@ -161,41 +167,58 @@ export function CallProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
-  /** Broadcasts to the exact user channel supabase.channel(`call:${to}`). */
+  /**
+   * Sends a broadcast on the receiver's exact channel supabase.channel(`call:${to}`).
+   * Subscribes once and awaits SUBSCRIBED before sending so events are never dropped.
+   */
   const getOutboundChannel = useCallback((to: string) => {
-    let channel = outboundChannels.current.get(to)
-    if (!channel) {
-      channel = supabase.channel(`call:${to}`)
-      void channel.subscribe()
-      outboundChannels.current.set(to, channel)
+    let entry = outboundChannels.current.get(to)
+    if (
+      entry &&
+      (entry.channel.state === 'closed' ||
+        entry.channel.state === 'errored' ||
+        entry.channel.state === 'leaving')
+    ) {
+      outboundChannels.current.delete(to)
+      entry = undefined
     }
-    return channel
+    if (!entry) {
+      const channel = supabase.channel(`call:${to}`)
+      const ready = new Promise<void>((resolve) => {
+        channel.subscribe((status) => {
+          if (status === 'SUBSCRIBED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            resolve()
+          }
+        })
+      })
+      entry = { channel, ready }
+      outboundChannels.current.set(to, entry)
+    }
+    return entry
   }, [])
 
   const signal = useCallback(
     async (to: string, payload: Omit<CallSignal, 'from' | 'to'>) => {
       if (!me || !to) return
-      const channel = getOutboundChannel(to)
       const full: CallSignal = { ...payload, from: me, to }
-      const send = () =>
-        channel.send({
+      let entry = getOutboundChannel(to)
+      await entry.ready
+      let result = await entry.channel.send({
+        type: 'broadcast',
+        event: full.type,
+        payload: full,
+      })
+      if (result !== 'ok') {
+        outboundChannels.current.delete(to)
+        entry = getOutboundChannel(to)
+        await entry.ready
+        result = await entry.channel.send({
           type: 'broadcast',
           event: full.type,
           payload: full,
         })
-      if (channel.state === 'joined') await send()
-      else {
-        await new Promise<void>((resolve) => {
-          const timeout = window.setTimeout(resolve, 600)
-          channel.subscribe((status) => {
-            if (status === 'SUBSCRIBED') {
-              window.clearTimeout(timeout)
-              resolve()
-            }
-          })
-        })
-        await send()
       }
+      if (result !== 'ok') console.warn('Call broadcast failed', full.type, result)
     },
     [me, getOutboundChannel],
   )
@@ -236,11 +259,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [stopMedia, updateCall])
 
   const updateCallRecord = useCallback(
-    async (callId: string, status: CallLogStatus, ended = false) => {
-      await supabase
-        .from('calls')
-        .update(ended ? { status, ended_at: new Date().toISOString() } : { status })
-        .eq('id', callId)
+    async (
+      callId: string,
+      status: CallLogStatus,
+      opts?: { ended?: boolean; answered?: boolean },
+    ) => {
+      const patch: Record<string, unknown> = { status }
+      if (opts?.ended) patch.ended_at = new Date().toISOString()
+      if (opts?.answered) patch.answered_at = new Date().toISOString()
+      await supabase.from('calls').update(patch).eq('id', callId)
     },
     [],
   )
@@ -253,18 +280,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
       callerName: string
     }) => {
       if (!me || !info.conversationId) return
-      await supabase
-        .from('messages')
-        .upsert(
-          {
-            conversation_id: info.conversationId,
-            sender_id: me,
-            body: `Missed ${info.callType} call from ${info.callerName}`,
-            system_type: info.callType === 'video' ? 'missed_video_call' : 'missed_voice_call',
-            call_id: info.callId,
-          },
-          { onConflict: 'call_id', ignoreDuplicates: true },
-        )
+      await supabase.from('messages').upsert(
+        {
+          conversation_id: info.conversationId,
+          sender_id: me,
+          body: `Missed ${info.callType} call from ${info.callerName}`,
+          system_type: info.callType === 'video' ? 'missed_video_call' : 'missed_voice_call',
+          call_id: info.callId,
+        },
+        { onConflict: 'call_id', ignoreDuplicates: true },
+      )
     },
     [me],
   )
@@ -298,7 +323,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     [updateCall],
   )
 
-  /** Finalizes the active call in `calls`, broadcasts end_call, stops ringtone/media, closes overlay. */
+  /** Finalizes the call in `calls`, broadcasts end_call, stops timer/ringtone/media, closes overlay. */
   const finishCall = useCallback(
     (status: CallLogStatus, reason?: string) => {
       const current = callRef.current
@@ -307,7 +332,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         window.clearTimeout(ringTimer.current)
         ringTimer.current = null
       }
-      void updateCallRecord(current.callId, status, true)
+      void updateCallRecord(current.callId, status, { ended: true })
       void signal(current.remoteUserId, {
         type: 'end_call',
         callId: current.callId,
@@ -315,12 +340,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
         conversationId: current.conversationId,
         status,
         reason,
-        callerName: myName,
+        callerName: myNameRef.current,
       })
       cleanup()
       if (reason) notify(reason, 'info')
     },
-    [updateCallRecord, signal, myName, cleanup, notify],
+    [updateCallRecord, signal, cleanup, notify],
   )
 
   const endCall = useCallback(
@@ -328,7 +353,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const current = callRef.current
       if (!current) return
       const status: CallLogStatus = current.answered ? 'ended' : 'missed'
-      // Also send legacy CALL_END for compatibility
       void signal(current.remoteUserId, {
         type: 'CALL_END',
         callId: current.callId,
@@ -336,15 +360,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
         conversationId: current.conversationId,
         status,
         reason,
-        callerName: myName,
+        callerName: myNameRef.current,
       })
       finishCall(status, reason)
     },
-    [signal, finishCall, myName],
+    [signal, finishCall],
   )
 
   const createPeer = useCallback(
     async (remoteUserId: string, callId: string, callType: CallType) => {
+      if (pcRef.current) return pcRef.current
       const iceServers = await getIceServers()
       const pc = new RTCPeerConnection({ iceServers })
       pcRef.current = pc
@@ -413,6 +438,65 @@ export function CallProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  /** Only acquires mic/camera AFTER the call is answered. */
+  const ensureLocalMedia = useCallback(
+    async (current: ActiveCall) => {
+      if (localRef.current) return localRef.current
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('Media unavailable')
+      const stream = await buildLocalMedia(current.callType, current.facingMode)
+      if (readCall()?.callId !== current.callId) {
+        stream.getTracks().forEach((t) => t.stop())
+        return null
+      }
+      return stream
+    },
+    [buildLocalMedia, readCall],
+  )
+
+  const sendOffer = useCallback(
+    async (current: ActiveCall, stream: MediaStream) => {
+      const pc = await createPeer(current.remoteUserId, current.callId, current.callType)
+      stream.getTracks().forEach((track) => {
+        if (!pc.getSenders().some((s) => s.track === track)) pc.addTrack(track, stream)
+      })
+      const offer = await pc.createOffer()
+      await pc.setLocalDescription(offer)
+      await signal(current.remoteUserId, {
+        type: 'CALL_OFFER',
+        callId: current.callId,
+        callType: current.callType,
+        conversationId: current.conversationId,
+        sdp: pc.localDescription?.toJSON() || offer,
+      })
+    },
+    [createPeer, signal],
+  )
+
+  /** Caller receives call_answered / ongoing status: start timer and now open mic/camera. */
+  const handleCallAnswered = useCallback(
+    (current: ActiveCall, answeredAt?: string) => {
+      if (answeredHandled.current.has(current.callId)) return
+      answeredHandled.current.add(current.callId)
+      if (ringTimer.current) {
+        window.clearTimeout(ringTimer.current)
+        ringTimer.current = null
+      }
+      if (current.status !== 'active') {
+        startDuration(answeredAt ? new Date(answeredAt).getTime() : Date.now())
+      }
+      void (async () => {
+        try {
+          const stream = await ensureLocalMedia(current)
+          if (stream) await sendOffer(current, stream)
+        } catch (err) {
+          console.error('handleCallAnswered', err)
+          notify('Could not access microphone or camera', 'error')
+        }
+      })()
+    },
+    [startDuration, ensureLocalMedia, sendOffer, notify],
+  )
+
   const resolveConversationId = useCallback((remoteUserId: string): string | null => {
     return (
       summariesRef.current.find((s) => s.other?.id === remoteUserId)?.conversation.id ||
@@ -422,7 +506,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     )
   }, [])
 
-  /** Called immediately on tapping voice/video in the chat header. */
+  /** Called immediately on tapping voice/video in the chat header; no mic/camera yet. */
   const startCall = useCallback(
     async (remoteUserId: string, callType: CallType, conversationId?: string) => {
       if (callRef.current) {
@@ -440,8 +524,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const callId = crypto.randomUUID()
       const logType = toLogType(callType)
 
-      // Insert the call row immediately with status 'calling'
-      void supabase.from('calls').insert({
+      // Persist first so the receiver's Answer/Reject can update this row reliably
+      const { error: insertError } = await supabase.from('calls').insert({
         id: callId,
         conversation_id: convId,
         caller_id: me,
@@ -450,6 +534,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
         status: 'calling',
         started_at: new Date().toISOString(),
       })
+      if (insertError) {
+        console.error('calls insert', insertError)
+        notify('Could not start call', 'error')
+        return
+      }
 
       // Show the full-screen caller overlay instantly (callStatus = 'calling')
       syncCallIdToUrl(callId)
@@ -469,58 +558,27 @@ export function CallProvider({ children }: { children: ReactNode }) {
         elapsed: 0,
       })
 
-      // Notify receiver on their exact channel call:${receiverId} right away
+      // Notify receiver on their exact channel call:${receiverId}
       void signal(remoteUserId, {
         type: 'incoming_call',
         callId,
         callType,
         conversationId: convId,
-        callerName: myName,
+        callerName: myNameRef.current,
       })
       void updateCallRecord(callId, 'ringing')
 
-      if (!navigator.mediaDevices?.getUserMedia) {
-        endCall('Calls require a secure browser context (HTTPS)')
-        return
-      }
-
-      try {
-        const stream = await buildLocalMedia(callType)
-        if (readCall()?.callId !== callId) {
-          stream.getTracks().forEach((t) => t.stop())
-          return
-        }
-        const pc = await createPeer(remoteUserId, callId, callType)
-        stream.getTracks().forEach((track) => pc.addTrack(track, stream))
-        const offer = await pc.createOffer()
-        await pc.setLocalDescription(offer)
-        await signal(remoteUserId, {
-          type: 'CALL_OFFER',
-          callId,
-          callType,
-          conversationId: convId,
-          sdp: pc.localDescription?.toJSON() || offer,
-        })
-        // 30-second unanswered timeout -> status 'missed'
-        ringTimer.current = window.setTimeout(() => {
-          finishCall('missed', 'No answer')
-        }, 30000)
-      } catch (err) {
-        console.error('startCall', err)
-        endCall('Could not access microphone or camera')
-      }
+      // Unanswered after 30 seconds -> missed
+      ringTimer.current = window.setTimeout(() => {
+        finishCall('missed', 'No answer')
+      }, 30000)
     },
     [
       me,
-      myName,
       resolveConversationId,
       updateCall,
-      readCall,
       signal,
       updateCallRecord,
-      buildLocalMedia,
-      createPeer,
-      endCall,
       finishCall,
       notify,
     ],
@@ -539,10 +597,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const rec = data as CallRecord | null
       if (!rec || !ACTIVE_CALL_STATUSES.includes(rec.status)) return
       const remoteUserId = rec.caller_id === me ? rec.receiver_id : rec.caller_id
-      const startedAt = rec.status === 'ongoing' ? new Date(rec.started_at).getTime() : null
+      const answered = rec.status === 'ongoing'
+      const startedAt = answered ? new Date(rec.answered_at || rec.started_at).getTime() : null
       syncCallIdToUrl(callId)
       updateCall({
-        status: rec.status === 'ongoing' ? 'active' : 'ringing',
+        status: answered ? 'active' : 'ringing',
         callType: fromLogType(rec.call_type),
         callId: rec.id,
         conversationId: rec.conversation_id,
@@ -551,68 +610,61 @@ export function CallProvider({ children }: { children: ReactNode }) {
         muted: false,
         cameraOn: rec.call_type === 'video',
         speakerOn: true,
-        answered: rec.status === 'ongoing',
+        answered,
         facingMode: 'user',
         startedAt,
         elapsed: startedAt ? Math.floor((Date.now() - startedAt) / 1000) : 0,
       })
-      if (startedAt) startDuration(startedAt)
-      else if (rec.caller_id === me) {
+      if (answered) {
+        startDuration(startedAt || Date.now())
+        handleCallAnswered(
+          {
+            status: 'active',
+            callType: fromLogType(rec.call_type),
+            callId: rec.id,
+            conversationId: rec.conversation_id,
+            remoteUserId,
+            direction: rec.caller_id === me ? 'outgoing' : 'incoming',
+            muted: false,
+            cameraOn: rec.call_type === 'video',
+            speakerOn: true,
+            answered: true,
+            facingMode: 'user',
+            startedAt,
+            elapsed: 0,
+          },
+          rec.answered_at || rec.started_at,
+        )
+      } else if (rec.caller_id === me) {
         ringTimer.current = window.setTimeout(() => finishCall('missed', 'No answer'), 30000)
       }
     },
-    [me, updateCall, startDuration, finishCall, notify],
+    [me, updateCall, startDuration, handleCallAnswered, finishCall, notify],
   )
 
   const acceptCall = useCallback(async () => {
     const current = callRef.current
     if (!current || current.status !== 'incoming') return
+    await updateCallRecord(current.callId, 'ongoing', { answered: true })
+    startDuration()
+    await signal(current.remoteUserId, {
+      type: 'call_answered',
+      callId: current.callId,
+      callType: current.callType,
+      conversationId: current.conversationId,
+    })
+    // Prepare receiver mic/camera now that the call is answered (caller sends the offer)
     try {
-      const stream = await buildLocalMedia(current.callType, current.facingMode)
-      const pc = await createPeer(current.remoteUserId, current.callId, current.callType)
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream))
-      if (offerRef.current) {
-        await pc.setRemoteDescription(offerRef.current)
-        await flushIce()
-        const answer = await pc.createAnswer()
-        await pc.setLocalDescription(answer)
-        await signal(current.remoteUserId, {
-          type: 'CALL_ANSWER',
-          callId: current.callId,
-          callType: current.callType,
-          conversationId: current.conversationId,
-          sdp: pc.localDescription?.toJSON() || answer,
-        })
-      } else {
-        // Fallback if CALL_OFFER has not arrived yet: receiver creates the offer
-        const offer = await pc.createOffer()
-        await pc.setLocalDescription(offer)
-        await signal(current.remoteUserId, {
-          type: 'CALL_OFFER',
-          callId: current.callId,
-          callType: current.callType,
-          conversationId: current.conversationId,
-          sdp: pc.localDescription?.toJSON() || offer,
-        })
-      }
-      await updateCallRecord(current.callId, 'ongoing')
-      await signal(current.remoteUserId, {
-        type: 'call_answered',
-        callId: current.callId,
-        callType: current.callType,
-        conversationId: current.conversationId,
-      })
-      startDuration()
-    } catch (err) {
-      console.error('acceptCall', err)
-      finishCall('missed', 'Could not start call — check permissions')
+      await ensureLocalMedia({ ...current, answered: true })
+    } catch {
+      notify('Microphone or camera unavailable', 'error')
     }
-  }, [buildLocalMedia, createPeer, flushIce, signal, updateCallRecord, startDuration, finishCall])
+  }, [updateCallRecord, startDuration, signal, ensureLocalMedia, notify])
 
   const rejectCall = useCallback(() => {
     const current = callRef.current
     if (!current) return
-    void updateCallRecord(current.callId, 'rejected', true)
+    void updateCallRecord(current.callId, 'rejected', { ended: true })
     void signal(current.remoteUserId, {
       type: 'call_rejected',
       callId: current.callId,
@@ -646,23 +698,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
     updateCall({ speakerOn: !callRef.current?.speakerOn })
   }, [updateCall])
 
-  /** Upgrade an audio call to video and tell the receiver to enable video. */
+  /** Upgrade an answered audio call to video and tell the receiver to enable video. */
   const switchToVideo = useCallback(async () => {
     const current = callRef.current
-    if (!current || !pcRef.current) return
+    if (!current) return
     try {
-      const existing = localRef.current?.getVideoTracks()[0]
-      if (existing) {
-        existing.enabled = true
-      } else {
+      const stream = await ensureLocalMedia({ ...current, callType: 'video' })
+      if (!stream) return
+      let videoTrack = stream.getVideoTracks()[0]
+      if (!videoTrack) {
         const videoStream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: current.facingMode },
         })
-        const track = videoStream.getVideoTracks()[0]
-        localRef.current?.addTrack(track)
-        pcRef.current.addTrack(track, localRef.current || videoStream)
-        setLocalStream(new MediaStream(localRef.current?.getTracks() || [track]))
+        videoTrack = videoStream.getVideoTracks()[0]
+        stream.addTrack(videoTrack)
+      } else {
+        videoTrack.enabled = true
       }
+      const pc = await createPeer(current.remoteUserId, current.callId, 'video')
+      if (!pc.getSenders().some((s) => s.track === videoTrack)) {
+        pc.addTrack(videoTrack, stream)
+      }
+      setLocalStream(new MediaStream(stream.getTracks()))
       updateCall({ callType: 'video', cameraOn: true })
       await signal(current.remoteUserId, {
         type: 'switch_to_video',
@@ -670,20 +727,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
         callType: 'video',
         conversationId: current.conversationId,
       })
-      const offer = await pcRef.current.createOffer()
-      await pcRef.current.setLocalDescription(offer)
+      const offer = await pc.createOffer()
+      await pc.setLocalDescription(offer)
       await signal(current.remoteUserId, {
         type: 'CALL_OFFER',
         callId: current.callId,
         callType: 'video',
         conversationId: current.conversationId,
-        sdp: pcRef.current.localDescription?.toJSON() || offer,
+        sdp: pc.localDescription?.toJSON() || offer,
       })
     } catch (err) {
       console.error('switchToVideo', err)
       notify('Camera unavailable', 'error')
     }
-  }, [updateCall, signal, notify])
+  }, [ensureLocalMedia, createPeer, updateCall, signal, notify])
 
   const toggleCamera = useCallback(async () => {
     const video = localRef.current?.getVideoTracks()[0]
@@ -780,10 +837,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
             reason: 'busy',
             status: 'rejected',
           })
-          void updateCallRecord(sig.callId, 'rejected', true)
+          void updateCallRecord(sig.callId, 'rejected', { ended: true })
           return
         }
         if (sig.callerName) setRemoteProfileName(sig.callerName)
+        incomingDbHandled.current.add(sig.callId)
         syncCallIdToUrl(sig.callId)
         updateCall({
           status: 'incoming',
@@ -810,20 +868,46 @@ export function CallProvider({ children }: { children: ReactNode }) {
             offerRef.current = sig.sdp || null
             if (current.status === 'active') {
               void (async () => {
-                const pc = pcRef.current
-                if (!pc || !sig.sdp) return
-                await pc.setRemoteDescription(sig.sdp)
-                await flushIce()
-                if (pc.signalingState !== 'stable') return
-                const answer = await pc.createAnswer()
-                await pc.setLocalDescription(answer)
-                await signal(sig.from, {
-                  type: 'CALL_ANSWER',
-                  callId: sig.callId,
-                  callType: sig.callType,
-                  sdp: pc.localDescription?.toJSON() || answer,
-                })
-                updateCall({ callType: sig.callType, cameraOn: sig.callType === 'video' })
+                try {
+                  const pc = await createPeer(sig.from, sig.callId, sig.callType)
+                  const local = localRef.current
+                  if (local) {
+                    local.getTracks().forEach((track) => {
+                      if (!pc.getSenders().some((s) => s.track === track)) pc.addTrack(track, local)
+                    })
+                  }
+                  if (sig.sdp) {
+                    await pc.setRemoteDescription(sig.sdp)
+                    await flushIce()
+                    if (pc.signalingState !== 'stable') return
+                    const answer = await pc.createAnswer()
+                    await pc.setLocalDescription(answer)
+                    await signal(sig.from, {
+                      type: 'CALL_ANSWER',
+                      callId: sig.callId,
+                      callType: sig.callType,
+                      sdp: pc.localDescription?.toJSON() || answer,
+                    })
+                  }
+                  if (sig.callType === 'video' && !local?.getVideoTracks().length) {
+                    const vs = await navigator.mediaDevices.getUserMedia({ video: true })
+                    const track = vs.getVideoTracks()[0]
+                    local?.addTrack(track)
+                    pc.addTrack(track, local || vs)
+                    setLocalStream(new MediaStream(local?.getTracks() || [track]))
+                    const offer = await pc.createOffer()
+                    await pc.setLocalDescription(offer)
+                    await signal(sig.from, {
+                      type: 'CALL_OFFER',
+                      callId: sig.callId,
+                      callType: 'video',
+                      sdp: pc.localDescription?.toJSON() || offer,
+                    })
+                  }
+                  updateCall({ callType: sig.callType, cameraOn: sig.callType === 'video' })
+                } catch (err) {
+                  console.warn('CALL_OFFER handling', err)
+                }
               })()
             } else {
               updateCall({ callType: sig.callType, cameraOn: sig.callType === 'video' })
@@ -872,22 +956,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
             await flushIce()
           })()
         }
-        if (ringTimer.current) {
-          window.clearTimeout(ringTimer.current)
-          ringTimer.current = null
-        }
-        if (current.status !== 'active') startDuration()
+        handleCallAnswered(current)
       })
       .on('broadcast', { event: 'call_answered' }, ({ payload }) => {
         const sig = payload as CallSignal
         const current = callRef.current
         if (!current || current.remoteUserId !== sig?.from || current.callId !== sig?.callId) return
         if (current.status !== 'ringing' && current.status !== 'active') return
-        if (ringTimer.current) {
-          window.clearTimeout(ringTimer.current)
-          ringTimer.current = null
-        }
-        if (current.status !== 'active') startDuration()
+        handleCallAnswered(current)
       })
       .on('broadcast', { event: 'ICE_CANDIDATE' }, ({ payload }) => {
         const sig = payload as CallSignal
@@ -926,8 +1002,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
             callType: toLogType(current.callType),
             callerName: sig.callerName || remoteProfileNameRef.current || myNameRef.current,
           })
+        } else if (sig.status === 'rejected') {
+          notify('Call declined', 'info')
         } else {
-          notify(sig.reason === 'declined' ? 'Call declined' : 'Call ended', 'info')
+          notify('Call ended', 'info')
         }
         cleanup()
       })
@@ -987,7 +1065,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     return () => {
       cleanup()
       supabase.removeChannel(channel)
-      outbound.forEach((ch) => supabase.removeChannel(ch))
+      outbound.forEach(({ channel: ch }) => supabase.removeChannel(ch))
       outbound.clear()
     }
   }, [
@@ -997,11 +1075,114 @@ export function CallProvider({ children }: { children: ReactNode }) {
     signal,
     updateCall,
     updateCallRecord,
+    createPeer,
     resolveConversationId,
-    startDuration,
+    handleCallAnswered,
     alertMissedCall,
     notify,
   ])
+
+  // Database-backed sync of call lifecycle (both participants see every status change,
+  // and incoming calls still appear even if a Broadcast packet is dropped)
+  useEffect(() => {
+    if (!me) return
+    let cancelled = false
+
+    const handleRow = async (rec: CallRecord) => {
+      const current = callRef.current
+      if (
+        rec.receiver_id === me &&
+        (rec.status === 'calling' || rec.status === 'ringing') &&
+        (!current || current.callId !== rec.id) &&
+        !incomingDbHandled.current.has(rec.id)
+      ) {
+        if (current) {
+          incomingDbHandled.current.add(rec.id)
+          void updateCallRecord(rec.id, 'rejected', { ended: true })
+          void signal(rec.caller_id, {
+            type: 'call_rejected',
+            callId: rec.id,
+            callType: fromLogType(rec.call_type),
+            reason: 'busy',
+            status: 'rejected',
+          })
+          return
+        }
+        incomingDbHandled.current.add(rec.id)
+        const caller = await getProfile(rec.caller_id)
+        if (cancelled || callRef.current) return
+        const callerName = caller?.display_name || caller?.email?.split('@')[0] || 'NarsiTalk user'
+        setRemoteProfileName(callerName)
+        syncCallIdToUrl(rec.id)
+        updateCall({
+          status: 'incoming',
+          callType: fromLogType(rec.call_type),
+          callId: rec.id,
+          conversationId: rec.conversation_id,
+          remoteUserId: rec.caller_id,
+          direction: 'incoming',
+          muted: false,
+          cameraOn: rec.call_type === 'video',
+          speakerOn: true,
+          answered: false,
+          facingMode: 'user',
+          startedAt: null,
+          elapsed: 0,
+        })
+        return
+      }
+
+      if (!current || current.callId !== rec.id) return
+      if (rec.status === 'ongoing' && !current.answered) {
+        handleCallAnswered(current, rec.answered_at || undefined)
+      } else if (rec.status === 'rejected' || rec.status === 'missed' || rec.status === 'ended') {
+        if (rec.status === 'missed' && current.direction === 'incoming') {
+          const caller = await getProfile(rec.caller_id)
+          alertMissedCall({
+            callId: rec.id,
+            conversationId: rec.conversation_id,
+            callType: rec.call_type,
+            callerName: caller?.display_name || caller?.email?.split('@')[0] || 'NarsiTalk user',
+          })
+        } else {
+          notify(
+            rec.status === 'rejected'
+              ? 'Call declined'
+              : rec.status === 'ended'
+                ? 'Call ended'
+                : 'No answer',
+            'info',
+          )
+        }
+        cleanup()
+      }
+    }
+
+    void supabase
+      .from('calls')
+      .select('*')
+      .or(`caller_id.eq.${me},receiver_id.eq.${me}`)
+      .in('status', ['calling', 'ringing', 'ongoing'])
+      .order('started_at', { ascending: false })
+      .limit(20)
+      .then(({ data }) => {
+        if (!cancelled && data) {
+          for (const row of (data as unknown as CallRecord[]).reverse()) void handleRow(row)
+        }
+      })
+
+    const channel = supabase
+      .channel(`call-db-sync:${me}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'calls' }, ({ new: row }) => {
+        if (row) void handleRow(row as CallRecord)
+      })
+      .subscribe()
+
+    return () => {
+      cancelled = true
+      supabase.removeChannel(channel)
+    }
+  }, [me, getProfile, updateCall, updateCallRecord, signal, handleCallAnswered, alertMissedCall, cleanup, notify])
 
   // Load missed calls for the receiver + live updates (unread badge, toast, system pill)
   useEffect(() => {

@@ -157,8 +157,11 @@ create table if not exists public.calls (
   call_type text not null check (call_type in ('voice', 'video')),
   status text not null check (status in ('calling', 'ringing', 'ongoing', 'missed', 'rejected', 'ended')),
   started_at timestamptz not null default now(),
+  answered_at timestamptz,
   ended_at timestamptz
 );
+
+alter table public.calls add column if not exists answered_at timestamptz;
 
 -- Allow video/document media types on databases created with the older check
 do $$

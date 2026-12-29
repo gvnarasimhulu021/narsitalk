@@ -123,6 +123,7 @@ export interface CallRecord {
   call_type: CallLogType
   status: CallLogStatus
   started_at: string
+  answered_at?: string | null
   ended_at: string | null
   caller?: Profile | null
   receiver?: Profile | null

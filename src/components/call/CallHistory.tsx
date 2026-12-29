@@ -100,7 +100,14 @@ export function CallHistory() {
                 : activeLabel
         const duration =
           log.status === 'ended' && log.ended_at
-            ? Math.max(0, Math.floor((new Date(log.ended_at).getTime() - new Date(log.started_at).getTime()) / 1000))
+            ? Math.max(
+                0,
+                Math.floor(
+                  (new Date(log.ended_at).getTime() -
+                    new Date(log.answered_at || log.started_at).getTime()) /
+                    1000,
+                ),
+              )
             : 0
 
         return (
@@ -147,7 +154,7 @@ export function CallHistory() {
                         : '',
                   )}
                 >
-                  {statusLabel}
+                  {outgoing && isMissed ? 'Not answered' : statusLabel}
                 </span>
                 <span>·</span>
                 <span>{formatListTime(log.started_at)}</span>

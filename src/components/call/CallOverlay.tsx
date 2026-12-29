@@ -209,39 +209,42 @@ export function CallOverlay() {
                 <VolumeX className="h-5 w-5" />
               )}
             </CallControl>
-            <CallControl
-              label={activeCall.muted ? 'Unmute mic' : 'Mute mic'}
-              active={activeCall.muted}
-              onClick={toggleMute}
-            >
-              {activeCall.muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-            </CallControl>
 
-            {activeCall.callType === 'audio' ? (
-              <button
-                onClick={() => void switchToVideo()}
-                className="flex h-14 items-center gap-2 rounded-full border border-white/15 bg-white/10 px-5 text-sm font-medium text-white transition hover:bg-white/20"
-                aria-label="Switch to Video"
-              >
-                <Video className="h-5 w-5" /> Switch to Video
-              </button>
-            ) : (
+            {isConnected && (
               <>
                 <CallControl
-                  label={activeCall.cameraOn ? 'Camera off' : 'Camera on'}
-                  active={!activeCall.cameraOn}
-                  onClick={() => void toggleCamera()}
+                  label={activeCall.muted ? 'Unmute mic' : 'Mute mic'}
+                  active={activeCall.muted}
+                  onClick={toggleMute}
                 >
-                  {activeCall.cameraOn ? (
-                    <Video className="h-5 w-5" />
-                  ) : (
-                    <VideoOff className="h-5 w-5" />
-                  )}
+                  {activeCall.muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
                 </CallControl>
-                {isConnected && (
-                  <CallControl label="Switch camera" onClick={() => void switchCamera()}>
-                    <RefreshCcw className="h-5 w-5" />
-                  </CallControl>
+
+                {activeCall.callType === 'audio' ? (
+                  <button
+                    onClick={() => void switchToVideo()}
+                    className="flex h-14 items-center gap-2 rounded-full border border-white/15 bg-white/10 px-5 text-sm font-medium text-white transition hover:bg-white/20"
+                    aria-label="Switch to Video"
+                  >
+                    <Video className="h-5 w-5" /> Switch to Video
+                  </button>
+                ) : (
+                  <>
+                    <CallControl
+                      label={activeCall.cameraOn ? 'Camera off' : 'Camera on'}
+                      active={!activeCall.cameraOn}
+                      onClick={() => void toggleCamera()}
+                    >
+                      {activeCall.cameraOn ? (
+                        <Video className="h-5 w-5" />
+                      ) : (
+                        <VideoOff className="h-5 w-5" />
+                      )}
+                    </CallControl>
+                    <CallControl label="Switch camera" onClick={() => void switchCamera()}>
+                      <RefreshCcw className="h-5 w-5" />
+                    </CallControl>
+                  </>
                 )}
               </>
             )}
@@ -249,9 +252,9 @@ export function CallOverlay() {
             <button
               onClick={() => endCall()}
               className="flex h-16 min-w-[150px] items-center justify-center gap-2 rounded-full bg-red-600 px-7 text-base font-semibold text-white shadow-xl transition hover:bg-red-500 active:scale-95"
-              aria-label="End Call"
+              aria-label={isConnected ? 'End Call' : 'Hang Up'}
             >
-              <PhoneOff className="h-6 w-6" /> End Call
+              <PhoneOff className="h-6 w-6" /> {isConnected ? 'End Call' : 'Hang Up'}
             </button>
           </>
         )}
