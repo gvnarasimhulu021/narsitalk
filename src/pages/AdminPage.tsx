@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Ban,
   CheckCircle2,
+  Eye,
   Flag,
   HardDrive,
   Megaphone,
@@ -63,6 +64,9 @@ export function AdminPage() {
   const [banTarget, setBanTarget] = useState<{ userId: string; name: string } | null>(null)
   const [banReason, setBanReason] = useState('')
   const [reportModal, setReportModal] = useState<AdminReport | null>(null)
+  const [detailsUser, setDetailsUser] = useState<Profile | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null)
+  const [deletingUser, setDeletingUser] = useState(false)
 
   const loadAll = useCallback(async () => {
     setLoading(true)
@@ -167,6 +171,36 @@ export function AdminPage() {
       .eq('id', u.id)
     if (error) notify(error.message, 'error')
     else notify(`${displayName(u)} ${u.is_admin ? 'removed from admins' : 'promoted to admin'}`, 'success')
+  }
+
+  const deleteUser = async () => {
+    const target = deleteTarget
+    if (!target || deletingUser) return
+    setDeletingUser(true)
+    const { error } = await supabase.rpc('admin_delete_user', { target_user_id: target.id })
+    setDeletingUser(false)
+    if (error) {
+      notify(error.message, 'error')
+      return
+    }
+    setUsers((prev) => prev.filter((u) => u.id !== target.id))
+    setReports((prev) =>
+      prev.filter(
+        (r) =>
+          r.reporter_id !== target.id &&
+          r.reported_user_id !== target.id &&
+          r.reporter?.id !== target.id &&
+          r.reported?.id !== target.id,
+      ),
+    )
+    setStats((prev) => ({
+      ...prev,
+      totalUsers: Math.max(0, prev.totalUsers - 1),
+      onlineNow: Math.max(0, prev.onlineNow - (target.is_online ? 1 : 0)),
+    }))
+    setDetailsUser((prev) => (prev?.id === target.id ? null : prev))
+    setDeleteTarget(null)
+    notify(`${displayName(target)} deleted permanently`, 'success')
   }
 
   const setReportStatus = async (id: string, status: 'resolved' | 'dismissed') => {
@@ -352,7 +386,15 @@ export function AdminPage() {
                         <p className="mt-0.5 text-[11px] text-rose-400">Reason: {u.banned_reason}</p>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <button
+                        onClick={() => setDetailsUser(u)}
+                        title="View user details"
+                        className="flex items-center gap-1 rounded-lg border border-theme surface-2 px-2.5 py-1.5 text-[11px] font-semibold text-muted transition hover-theme"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">View Details</span>
+                      </button>
                       <button
                         onClick={() => void toggleAdmin(u)}
                         title={u.is_admin ? 'Remove admin' : 'Make admin'}
@@ -380,6 +422,16 @@ export function AdminPage() {
                           className="flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-rose-400"
                         >
                           <Ban className="h-3.5 w-3.5" /> Block
+                        </button>
+                      )}
+                      {!u.is_admin && (
+                        <button
+                          onClick={() => setDeleteTarget(u)}
+                          title="Delete user permanently"
+                          className="flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-600/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-400 transition hover:bg-rose-600/25"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">Delete User</span>
                         </button>
                       )}
                     </div>
@@ -490,6 +542,132 @@ export function AdminPage() {
         </div>
       </div>
 
+      {/* User details modal */}
+      <Modal
+        open={Boolean(detailsUser)}
+        onClose={() => setDetailsUser(null)}
+        title="User Details"
+      >
+        {detailsUser && (
+          <div className="space-y-4 p-5">
+            <div className="flex items-center gap-3">
+              <Avatar size="lg" profile={detailsUser} showOnline />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="truncate text-base font-semibold text-main">
+                    {displayName(detailsUser)}
+                  </p>
+                  {detailsUser.is_admin && (
+                    <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold text-violet-300">
+                      ADMIN
+                    </span>
+                  )}
+                  {detailsUser.is_banned && (
+                    <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold text-rose-400">
+                      BLOCKED
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-xs text-muted">
+                  {detailsUser.is_online ? 'Online' : 'Offline'}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-2 text-xs sm:grid-cols-2">
+              <DetailRow label="Email" value={detailsUser.email || '—'} />
+              <DetailRow label="Phone" value={detailsUser.phone || '—'} />
+              <DetailRow
+                label="About / Bio"
+                value={detailsUser.about || '—'}
+                className="sm:col-span-2"
+              />
+              <DetailRow label="User ID" value={detailsUser.id} mono className="sm:col-span-2" />
+              <DetailRow
+                label="Account created"
+                value={new Date(detailsUser.created_at).toLocaleString()}
+                className="sm:col-span-2"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setDetailsUser(null)}
+                className="flex-1 rounded-xl border border-theme surface-2 py-2.5 text-xs font-semibold text-muted hover-theme"
+              >
+                Close
+              </button>
+              {!detailsUser.is_admin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteTarget(detailsUser)
+                    setDetailsUser(null)
+                  }}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-600 py-2.5 text-xs font-semibold text-white transition hover:bg-rose-700"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Delete User
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Delete user confirmation modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!deletingUser) setDeleteTarget(null)
+        }}
+        dismissible={!deletingUser}
+        title="Delete user"
+      >
+        <div className="space-y-4 p-5">
+          <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3">
+            <Trash2 className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            <div className="text-xs">
+              <p className="font-semibold text-rose-400">Permanent deletion</p>
+              <p className="mt-1 leading-relaxed text-rose-300/80">
+                Their profile, chats, messages, and media will be removed. This action cannot be
+                undone.
+              </p>
+            </div>
+          </div>
+          <p className="text-sm text-main">
+            Are you sure you want to permanently delete{' '}
+            <span className="font-semibold">
+              {deleteTarget ? displayName(deleteTarget) : ''}
+            </span>
+            ?
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setDeleteTarget(null)}
+              disabled={deletingUser}
+              className="flex-1 rounded-xl border border-theme surface py-2.5 text-sm text-muted disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void deleteUser()}
+              disabled={deletingUser}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              {deletingUser ? (
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+              ) : (
+                <Trash2 className="h-4 w-4" />
+              )}
+              {deletingUser ? 'Deleting…' : 'Delete User'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
       {/* Ban modal */}
       <Modal open={Boolean(banTarget)} onClose={() => setBanTarget(null)} title="Block user">
         <div className="space-y-4 p-5">
@@ -599,6 +777,32 @@ export function AdminPage() {
           </div>
         )}
       </Modal>
+    </div>
+  )
+}
+
+function DetailRow({
+  label,
+  value,
+  mono = false,
+  className,
+}: {
+  label: string
+  value: string
+  mono?: boolean
+  className?: string
+}) {
+  return (
+    <div className={cn('surface-2 rounded-lg border border-theme px-3 py-2', className)}>
+      <p className="text-[10px] font-medium uppercase tracking-wider text-muted">{label}</p>
+      <p
+        className={cn(
+          'mt-0.5 break-words text-main',
+          mono && 'break-all font-mono text-[11px]',
+        )}
+      >
+        {value}
+      </p>
     </div>
   )
 }

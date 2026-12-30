@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Camera, Loader2, LogOut, Shield, Star, UserRound } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { Camera, Loader2, LogOut, Shield, Star, Trash2, UserRound } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { useApp } from '../../context/AppContext'
+import { supabase } from '../../lib/supabase'
 import { isDuplicateKeyError } from '../../lib/utils'
 import { Avatar } from './Avatar'
 import { Modal } from './Modal'
@@ -18,6 +20,7 @@ interface ProfileModalProps {
 export function ProfileModal({ open, onClose, onGoStarred, onGoAdmin, isAdmin }: ProfileModalProps) {
   const { profile, updateProfile, signOut } = useAuth()
   const { uploadAvatar, isProfileIdentifierTaken, refreshChats, notify } = useApp()
+  const navigate = useNavigate()
 
   const [display, setDisplay] = useState(profile?.display_name || '')
   const [phone, setPhone] = useState(profile?.phone || '')
@@ -25,10 +28,19 @@ export function ProfileModal({ open, onClose, onGoStarred, onGoAdmin, isAdmin }:
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState('')
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteConfirmText, setDeleteConfirmText] = useState('')
+  const [deleteError, setDeleteError] = useState('')
+  const [deletingAccount, setDeletingAccount] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setDeleteOpen(false)
+      setDeleteConfirmText('')
+      setDeleteError('')
+      return
+    }
     setDisplay(profile?.display_name || '')
     setPhone(profile?.phone || '')
     setAbout(profile?.about || '')
@@ -86,9 +98,42 @@ export function ProfileModal({ open, onClose, onGoStarred, onGoAdmin, isAdmin }:
     }
   }
 
+  const deleteMyAccount = async () => {
+    if (deleteConfirmText.trim() !== 'DELETE') {
+      setDeleteError('Type DELETE to confirm account deletion')
+      return
+    }
+    setDeletingAccount(true)
+    setDeleteError('')
+    try {
+      const { error: rpcError } = await supabase.rpc('delete_own_account')
+      if (rpcError) throw rpcError
+      await supabase.auth.signOut()
+      try {
+        localStorage.clear()
+      } catch {
+        // ignore storage errors
+      }
+      onClose()
+      navigate('/login', { replace: true })
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Could not delete your account')
+    } finally {
+      setDeletingAccount(false)
+    }
+  }
+
   return (
-    <Modal open={open} onClose={onClose} title="Your profile">
-      <div className="flex max-h-[82vh] flex-col">
+    <>
+      <Modal
+        open={open}
+        onClose={() => {
+          if (!deleteOpen) onClose()
+        }}
+        dismissible={!deleteOpen}
+        title="Your profile"
+      >
+        <div className="flex max-h-[82vh] flex-col">
         <div className="scrollbar-thin flex-1 space-y-4 overflow-y-auto p-5">
           <div className="flex flex-col items-center">
             <div className="relative">
@@ -196,8 +241,77 @@ export function ProfileModal({ open, onClose, onGoStarred, onGoAdmin, isAdmin }:
           >
             <LogOut className="h-4 w-4" /> Logout
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteConfirmText('')
+              setDeleteError('')
+              setDeleteOpen(true)
+            }}
+            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-500/20 py-2 text-xs font-medium text-rose-400/80 transition hover:bg-rose-500/10 hover:text-rose-400"
+          >
+            <Trash2 className="h-3.5 w-3.5" /> Delete my account
+          </button>
         </div>
-      </div>
-    </Modal>
+        </div>
+      </Modal>
+
+      <Modal
+        open={deleteOpen}
+        onClose={() => {
+          if (!deletingAccount) setDeleteOpen(false)
+        }}
+        dismissible={!deletingAccount}
+        title="Delete my account"
+      >
+        <div className="space-y-4 p-5">
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs">
+            <p className="font-semibold text-rose-400">
+              This action is permanent and cannot be undone.
+            </p>
+            <p className="mt-1 leading-relaxed text-rose-300/80">
+              Your profile, chats, messages, and media will be permanently deleted.
+            </p>
+          </div>
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-muted">
+              Type <span className="font-mono font-bold text-rose-400">DELETE</span> to confirm
+            </label>
+            <input
+              autoFocus
+              value={deleteConfirmText}
+              onChange={(e) => setDeleteConfirmText(e.target.value)}
+              placeholder="DELETE"
+              disabled={deletingAccount}
+              className="surface-2 w-full rounded-xl border border-theme px-3 py-2.5 text-sm text-main outline-none focus:border-rose-500 disabled:opacity-60"
+            />
+          </div>
+          {deleteError && <p className="text-xs text-rose-400">{deleteError}</p>}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setDeleteOpen(false)}
+              disabled={deletingAccount}
+              className="flex-1 rounded-xl border border-theme surface py-2.5 text-sm text-muted disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void deleteMyAccount()}
+              disabled={deletingAccount || deleteConfirmText.trim() !== 'DELETE'}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              {deletingAccount ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Trash2 className="h-4 w-4" />
+              )}
+              {deletingAccount ? 'Deleting…' : 'Delete account'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+    </>
   )
 }

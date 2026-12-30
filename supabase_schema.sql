@@ -301,6 +301,49 @@ as $$
   );
 $$;
 
+-- Permanently delete a non-admin user (profile + all cascaded data).
+create or replace function public.admin_delete_user(target_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Only administrators can delete users';
+  end if;
+  if target_user_id is null then
+    raise exception 'User id is required';
+  end if;
+  if target_user_id = auth.uid() then
+    raise exception 'Administrators cannot delete their own account from here';
+  end if;
+  if exists (
+    select 1 from public.profiles where id = target_user_id and is_admin = true
+  ) then
+    raise exception 'Administrator accounts cannot be deleted';
+  end if;
+  delete from auth.users where id = target_user_id;
+end;
+$$;
+
+-- Allow a signed-in user to permanently delete their own account.
+create or replace function public.delete_own_account()
+returns void
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+declare
+  uid uuid := auth.uid();
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+  delete from auth.users where id = uid;
+end;
+$$;
+
 revoke all on function public.is_admin() from public;
 grant execute on function public.is_admin() to authenticated, service_role;
 revoke all on function public.is_conversation_member(uuid) from public;
@@ -313,6 +356,10 @@ revoke all on function public.message_conversation(uuid) from public;
 grant execute on function public.message_conversation(uuid) to authenticated, service_role;
 revoke all on function public.can_delete_view_once_media(text) from public;
 grant execute on function public.can_delete_view_once_media(text) to authenticated, service_role;
+revoke all on function public.admin_delete_user(uuid) from public;
+grant execute on function public.admin_delete_user(uuid) to authenticated, service_role;
+revoke all on function public.delete_own_account() from public;
+grant execute on function public.delete_own_account() to authenticated, service_role;
 
 -- ----------------------------------------------------------------------------
 -- 4. Triggers
