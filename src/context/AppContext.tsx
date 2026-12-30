@@ -11,7 +11,7 @@ import {
 import { supabase } from '../lib/supabase'
 import { cacheLocalPinHash, getLocalPinHash, hashPin } from '../lib/crypto'
 import { deleteMedia, downloadMedia, uploadMedia } from '../lib/storage'
-import { showBackgroundNotification } from '../lib/notifications'
+import { getCurrentNotificationPermission, showMessageNotification } from '../lib/notifications'
 import type {
   BlockedUser,
   Conversation,
@@ -126,6 +126,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [profilesById, setProfilesById] = useState<Record<string, Profile>>({})
   const profilesRef = useRef<Record<string, Profile>>({})
   profilesRef.current = profilesById
+  const summariesRef = useRef<ConversationSummary[]>([])
+  summariesRef.current = summaries
   const [typingByConversation, setTypingByConversation] = useState<
     Record<string, Record<string, number>>
   >({})
@@ -426,6 +428,60 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void refreshStarred()
   }, [me, refreshChats, refreshBlocked, refreshStarred])
 
+  // Root-level incoming message notifications. Works regardless of which chat is open,
+  // including while the app is in the background / recent apps.
+  const notifyIncomingMessage = useCallback(
+    async (msg: Message) => {
+      const userId = meRef.current
+      if (!userId || !msg?.sender_id || !msg.conversation_id) return
+      if (msg.sender_id === userId) return
+      if (isExpired(msg) || msg.is_deleted || msg.system_type) return
+
+      // Confirm the current user belongs to this conversation. Use loaded chats first,
+      // and fall back to conversation_members when chats have not loaded yet.
+      const inLoadedChats = summariesRef.current.some(
+        (s) => s.conversation.id === msg.conversation_id,
+      )
+      if (!inLoadedChats) {
+        const { data: membership, error: membershipError } = await supabase
+          .from('conversation_members')
+          .select('conversation_id')
+          .eq('conversation_id', msg.conversation_id)
+          .eq('user_id', userId)
+          .maybeSingle()
+        if (membershipError || !membership) return
+      }
+
+      const differentConversation = activeIdRef.current !== msg.conversation_id
+      const appHidden = document.visibilityState === 'hidden'
+      if (!differentConversation && !appHidden) return
+
+      // Play the user's resolved notification tone (custom or admin default).
+      playNotificationToneRef.current()
+
+      if (getCurrentNotificationPermission() !== 'granted') return
+
+      let sender = profilesRef.current[msg.sender_id]
+      if (!sender) {
+        const { data } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', msg.sender_id)
+          .maybeSingle()
+        if (data) {
+          sender = data as Profile
+          cacheProfiles([sender])
+        }
+      }
+      const senderName =
+        sender?.display_name || sender?.email?.split('@')[0] || 'New message'
+      const preview =
+        msg.body || (msg.media_type ? `${msg.media_type} message` : 'New message')
+      showMessageNotification(senderName, preview, msg.conversation_id)
+    },
+    [cacheProfiles],
+  )
+
   // Global realtime subscriptions
   useEffect(() => {
     if (!me) return
@@ -445,35 +501,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
           const msg = payload.new as Message
           const expired = isExpired(msg)
-          if (
-            payload.eventType === 'INSERT' &&
-            msg?.sender_id &&
-            msg.sender_id !== me &&
-            !expired &&
-            !msg.is_deleted &&
-            !msg.system_type
-          ) {
-            // App is open: play the user's resolved message notification tone.
-            playNotificationToneRef.current()
-          }
-          if (
-            payload.eventType === 'INSERT' &&
-            msg?.sender_id &&
-            msg.sender_id !== me &&
-            !expired &&
-            !msg.is_deleted &&
-            document.visibilityState === 'hidden'
-          ) {
-            const sender = profilesRef.current[msg.sender_id]
-            const senderName =
-              sender?.display_name || sender?.email?.split('@')[0] || 'New message'
-            const preview =
-              msg.body || (msg.media_type ? `${msg.media_type} message` : 'New message')
-            showBackgroundNotification(
-              senderName,
-              preview,
-              `narsitalk-msg-${msg.conversation_id}`,
-            )
+          if (payload.eventType === 'INSERT' && msg?.sender_id) {
+            void notifyIncomingMessage(msg)
           }
           upsertRealtimeMessage(msg, msg.conversation_id, expired)
           scheduleRefreshChats()
@@ -532,7 +561,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (refreshTimer.current) window.clearTimeout(refreshTimer.current)
       if (reactionTimer.current) window.clearTimeout(reactionTimer.current)
     }
-  }, [me, cacheProfiles, scheduleRefreshChats, refreshStarred, refreshBlocked, upsertRealtimeMessage])
+  }, [
+    me,
+    cacheProfiles,
+    scheduleRefreshChats,
+    refreshStarred,
+    refreshBlocked,
+    upsertRealtimeMessage,
+    notifyIncomingMessage,
+  ])
 
   // Typing indicator broadcast channel
   useEffect(() => {

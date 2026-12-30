@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from 'react'
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bluetooth,
   Check,
@@ -101,20 +101,17 @@ export function CallOverlay() {
       : null
   }, [remoteStream])
 
-  // Bind remote audio/video and attempt playback (autoplay fallback handled below).
+  const isConnected = callStatus === 'connected'
+  const showRemoteVideo = isConnected && Boolean(remoteVideoOnly)
+
+  // Bind remote audio and attempt playback (autoplay fallback handled below).
   useEffect(() => {
     remoteAudioEl.current = remoteAudioRef.current
-    remoteVideoEl.current = remoteVideoRef.current
     const audio = remoteAudioRef.current
     if (audio) {
       audio.srcObject = remoteAudioOnly
       audio.muted = false
       // Volume/routing handled by applyAudioOutput (earpiece=0.4, speaker/bluetooth=1.0). Never mute/zero.
-    }
-    const video = remoteVideoRef.current
-    if (video) {
-      video.srcObject = remoteVideoOnly
-      video.muted = false
     }
     void refreshAudioOutputs()
     void applyAudioOutput(audioOutputMode, bluetoothDeviceId)
@@ -123,6 +120,48 @@ export function CallOverlay() {
       else if (ok) setAudioBlocked(false)
     })
   }, [remoteAudioOnly, remoteVideoOnly, audioOutputMode, bluetoothDeviceId, refreshAudioOutputs])
+
+  // Callback ref ensures the stream is attached the moment the <video> mounts.
+  const attachRemoteVideoElement = useCallback(
+    (node: HTMLVideoElement | null) => {
+      remoteVideoRef.current = node
+      remoteVideoEl.current = node
+      if (!node) return
+      if (node.srcObject !== remoteVideoOnly) node.srcObject = remoteVideoOnly
+      node.muted = false
+      if (remoteVideoOnly) void node.play().catch(() => undefined)
+    },
+    [remoteVideoOnly],
+  )
+
+  // Re-assign and play whenever the remote stream, tracks, or mounted <video> change.
+  useEffect(() => {
+    const video = remoteVideoRef.current
+    remoteVideoEl.current = video
+    if (!video || !remoteVideoOnly) return
+    if (video.srcObject !== remoteVideoOnly) video.srcObject = remoteVideoOnly
+    video.muted = false
+    void video.play().catch(() => undefined)
+
+    const tracks = remoteVideoOnly.getVideoTracks()
+    const onUnmute = () => {
+      const el = remoteVideoRef.current
+      if (!el) return
+      if (el.srcObject !== remoteVideoOnly) el.srcObject = remoteVideoOnly
+      el.muted = false
+      void el.play().catch(() => undefined)
+    }
+    for (const track of tracks) {
+      track.onunmute = onUnmute
+      track.addEventListener('unmute', onUnmute)
+    }
+    return () => {
+      for (const track of tracks) {
+        track.removeEventListener('unmute', onUnmute)
+        if (track.onunmute === onUnmute) track.onunmute = null
+      }
+    }
+  }, [remoteVideoOnly, remoteStream, showRemoteVideo, callStatus, activeCall?.callId, activeCall?.callType])
 
   useEffect(
     () => () => {
@@ -135,7 +174,10 @@ export function CallOverlay() {
 
   useEffect(() => {
     localVideoEl.current = localVideoRef.current
-    if (localVideoRef.current) localVideoRef.current.srcObject = localStream
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = localStream
+      void localVideoRef.current.play().catch(() => undefined)
+    }
   }, [localStream, callStatus, activeCall?.callType])
 
   // Incoming ringtone / outgoing ringback; stop immediately on answer/reject/end.
@@ -161,8 +203,6 @@ export function CallOverlay() {
   }
 
   const isIncoming = callStatus === 'ringing' && activeCall.direction === 'incoming'
-  const isConnected = callStatus === 'connected'
-  const showRemoteVideo = isConnected && Boolean(remoteVideoOnly)
   const showLocalPip = isConnected && activeCall.callType === 'video' && Boolean(localStream)
 
   const statusText = isIncoming
@@ -217,7 +257,7 @@ export function CallOverlay() {
       {/* Remote video fills the entire background in a video call */}
       {showRemoteVideo && (
         <video
-          ref={remoteVideoRef}
+          ref={attachRemoteVideoElement}
           autoPlay
           playsInline
           muted={false}

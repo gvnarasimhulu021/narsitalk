@@ -16,6 +16,7 @@ import {
   detectBluetoothAudioOutput,
   localVideoEl,
   playRemoteMedia,
+  remoteVideoEl,
 } from '../lib/callMedia'
 import { stopRingtone, unlockAudio } from '../lib/callAudio'
 import { closeIncomingCallNotification, showBackgroundNotification } from '../lib/notifications'
@@ -190,7 +191,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const pcRef = useRef<RTCPeerConnection | null>(null)
   const localRef = useRef<MediaStream | null>(null)
   const remoteRef = useRef<MediaStream | null>(null)
-  const pendingIce = useRef<RTCIceCandidateInit[]>([])
+  const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([])
   const outboundChannels = useRef<
     Map<string, { channel: RealtimeChannel; ready: Promise<void> }>
   >(new Map())
@@ -344,7 +345,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       // ignore
     }
     pcRef.current = null
-    pendingIce.current = []
+    pendingIceCandidatesRef.current = []
     offerRef.current = null
     setLocalStream(null)
     setRemoteStream(null)
@@ -489,17 +490,40 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
 
       pc.ontrack = (event) => {
-        // Keep one remote MediaStream containing every incoming audio + video track
-        const incoming = event.streams[0]
-        const merged =
-          remoteRef.current && (!incoming || remoteRef.current.id === incoming.id)
-            ? remoteRef.current
-            : new MediaStream(incoming?.getTracks() || [])
-        if (event.track && !merged.getTracks().some((t) => t.id === event.track.id)) {
-          merged.addTrack(event.track)
+        // Keep one persistent remote MediaStream containing every incoming audio + video track.
+        let remote = remoteRef.current
+        if (!remote) {
+          remote = new MediaStream()
+          remoteRef.current = remote
         }
-        remoteRef.current = merged
-        setRemoteStream(new MediaStream(merged.getTracks()))
+        const incoming = event.streams[0]
+        if (incoming) {
+          for (const track of incoming.getTracks()) {
+            if (!remote.getTracks().some((t) => t.id === track.id)) remote.addTrack(track)
+          }
+        }
+        if (event.track && !remote.getTracks().some((t) => t.id === event.track.id)) {
+          remote.addTrack(event.track)
+        }
+        // Publish a fresh MediaStream reference so consumers re-bind the new tracks.
+        setRemoteStream(new MediaStream(remote.getTracks()))
+
+        if (event.track.kind === 'video') {
+          // Recover from black/stalled remote video as soon as frames start arriving.
+          const reattachVideo = () => {
+            const video = remoteVideoEl.current
+            if (!video) return
+            const current = remoteRef.current
+            if (current) {
+              const videoOnly = new MediaStream(current.getVideoTracks())
+              if (video.srcObject !== videoOnly) video.srcObject = videoOnly
+            }
+            video.muted = false
+            void video.play().catch(() => undefined)
+            void playRemoteMedia()
+          }
+          event.track.onunmute = reattachVideo
+        }
         void playRemoteMedia()
       }
 
@@ -520,14 +544,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const flushIce = useCallback(async () => {
     const pc = pcRef.current
     if (!pc || !pc.remoteDescription) return
-    for (const candidate of pendingIce.current) {
-      try {
-        await pc.addIceCandidate(candidate)
-      } catch (err) {
-        console.warn('ICE candidate error', err)
+    // Drain in batches so candidates arriving while we await addIceCandidate are not lost.
+    while (pendingIceCandidatesRef.current.length > 0) {
+      const batch = pendingIceCandidatesRef.current.splice(0)
+      for (const candidate of batch) {
+        try {
+          await pc.addIceCandidate(candidate)
+        } catch (err) {
+          console.warn('ICE candidate error', err)
+        }
       }
     }
-    pendingIce.current = []
   }, [])
 
   const attachLocalTracks = useCallback((pc: RTCPeerConnection, stream: MediaStream) => {
@@ -1088,6 +1115,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (video) video.enabled = false
     updateCall({ callType: 'audio', cameraOn: false })
     if (pcRef.current) {
+      const local = localRef.current
+      if (local) attachLocalTracks(pcRef.current, local)
       const offer = await pcRef.current.createOffer()
       await pcRef.current.setLocalDescription(offer)
       await signal(current.remoteUserId, {
@@ -1098,7 +1127,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         sdp: pcRef.current.localDescription?.toJSON() || offer,
       })
     }
-  }, [switchToVideo, updateCall, signal])
+  }, [switchToVideo, updateCall, signal, attachLocalTracks])
 
   // Global listener in the app root: supabase.channel(`call:${currentUser.id}`)
   useEffect(() => {
@@ -1257,7 +1286,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         if (pc?.remoteDescription) {
           void pc.addIceCandidate(sig.candidate).catch(() => undefined)
         } else {
-          pendingIce.current.push(sig.candidate)
+          pendingIceCandidatesRef.current.push(sig.candidate)
         }
       })
       .on('broadcast', { event: 'ice_candidate' }, ({ payload }) => {
@@ -1269,7 +1298,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         if (pc?.remoteDescription) {
           void pc.addIceCandidate(sig.candidate).catch(() => undefined)
         } else {
-          pendingIce.current.push(sig.candidate)
+          pendingIceCandidatesRef.current.push(sig.candidate)
         }
       })
       .on('broadcast', { event: 'call_rejected' }, ({ payload }) => {
@@ -1336,10 +1365,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
               const stream = await navigator.mediaDevices.getUserMedia({ video: true })
               const track = stream.getVideoTracks()[0]
               localRef.current?.addTrack(track)
-              pc.addTrack(track, localRef.current || stream)
-              setLocalStream(new MediaStream(localRef.current?.getTracks() || [track]))
+              const local = localRef.current || stream
+              attachLocalTracks(pc, local)
+              setLocalStream(new MediaStream(local.getTracks()))
             } else {
               existing.enabled = true
+              const local = localRef.current
+              if (local) attachLocalTracks(pc, local)
             }
             const offer = await pc.createOffer()
             await pc.setLocalDescription(offer)

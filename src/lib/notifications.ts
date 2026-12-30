@@ -36,6 +36,44 @@ export function requestNotificationPermission(): Promise<NotificationPermission 
   return pendingPermissionRequest
 }
 
+/**
+ * Show a message notification whenever a message arrives for a non-active chat
+ * or while the app is in the background, as long as permission is granted.
+ */
+export function showMessageNotification(
+  title: string,
+  body: string,
+  conversationId: string,
+): void {
+  if (getCurrentNotificationPermission() !== 'granted') return
+  const options: ExtendedNotificationOptions = {
+    body,
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    tag: `msg-${conversationId}`,
+    renotify: true,
+    vibrate: [200, 100, 200],
+    data: { url: `/?c=${conversationId}` },
+  }
+  if (!('serviceWorker' in navigator)) {
+    try {
+      new Notification(title, options)
+    } catch {
+      // Notification display is best-effort.
+    }
+    return
+  }
+  void navigator.serviceWorker.ready
+    .then((reg) => reg.showNotification(title, options))
+    .catch(() => {
+      try {
+        new Notification(title, options)
+      } catch {
+        // Notification display is best-effort.
+      }
+    })
+}
+
 /** Show a notification only when the app is in the background and permission is granted. */
 export function showBackgroundNotification(
   title: string,
