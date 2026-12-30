@@ -4,6 +4,7 @@ import { Loader2 } from 'lucide-react'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { AppProvider } from './context/AppContext'
 import { CALL_ID_CHANGE_EVENT, CallProvider, useCall } from './context/CallContext'
+import { unlockAudio } from './lib/callAudio'
 import { ThemeProvider } from './context/ThemeContext'
 import { CallOverlay } from './components/call/CallOverlay'
 import { Toasts } from './components/common/Toasts'
@@ -107,6 +108,17 @@ function AppRoutes() {
 }
 
 export default function App() {
+  useEffect(() => {
+    // Unlock the shared AudioContext on the first tap/click anywhere in the app
+    // so incoming call ringtones play reliably on mobile Chrome and desktop browsers.
+    window.addEventListener('pointerdown', unlockAudio, { once: true })
+    window.addEventListener('keydown', unlockAudio, { once: true })
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio)
+      window.removeEventListener('keydown', unlockAudio)
+    }
+  }, [])
+
   return (
     <ThemeProvider>
       <AuthProvider>

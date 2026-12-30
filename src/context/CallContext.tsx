@@ -10,6 +10,8 @@ import {
 } from 'react'
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
+import { applySpeakerOutput, playRemoteMedia } from '../lib/callMedia'
+import { stopRingtone, unlockAudio } from '../lib/callAudio'
 import type {
   CallLogStatus,
   CallLogType,
@@ -85,19 +87,46 @@ function syncCallIdToUrl(callId: string | null) {
 }
 
 async function getIceServers(): Promise<RTCIceServer[]> {
-  const base: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }]
-  const apiKey = import.meta.env.VITE_METERED_TURN_API_KEY as string | undefined
-  if (!apiKey) return base
-  try {
-    const res = await fetch(
-      `https://api.metered.ca/api/openrelay/turn?apikey=${encodeURIComponent(apiKey)}`,
-    )
-    if (!res.ok) return base
-    const data = (await res.json()) as { iceServers?: RTCIceServer[] }
-    return [...base, ...(data.iceServers || [])]
-  } catch {
-    return base
+  const servers: RTCIceServer[] = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ]
+  // Env-configured TURN (preferred)
+  const turnUrl = import.meta.env.VITE_TURN_URL as string | undefined
+  const turnUsername = import.meta.env.VITE_TURN_USERNAME as string | undefined
+  const turnCredential = import.meta.env.VITE_TURN_CREDENTIAL as string | undefined
+  if (turnUrl) {
+    servers.push({
+      urls: turnUrl.split(',').map((u) => u.trim()).filter(Boolean),
+      ...(turnUsername ? { username: turnUsername } : {}),
+      ...(turnCredential ? { credential: turnCredential } : {}),
+    })
+  } else {
+    // Free Open Relay / Metered TURN fallback so mobile data <-> Wi-Fi calls connect
+    const free = { username: 'openrelayproject', credential: 'openrelayproject' }
+    for (const urls of [
+      'turn:openrelay.metered.ca:80',
+      'turn:openrelay.metered.ca:443',
+      'turn:openrelay.metered.ca:443?transport=tcp',
+    ]) {
+      servers.push({ urls, ...free })
+    }
   }
+  const apiKey = import.meta.env.VITE_METERED_TURN_API_KEY as string | undefined
+  if (apiKey) {
+    try {
+      const res = await fetch(
+        `https://api.metered.ca/api/openrelay/turn?apikey=${encodeURIComponent(apiKey)}`,
+      )
+      if (res.ok) {
+        const data = (await res.json()) as { iceServers?: RTCIceServer[] }
+        servers.push(...(data.iceServers || []))
+      }
+    } catch {
+      // keep configured/fallback servers
+    }
+  }
+  return servers
 }
 
 export function CallProvider({ children }: { children: ReactNode }) {
@@ -248,6 +277,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [clearTimers])
 
   const cleanup = useCallback(() => {
+    stopRingtone()
     stopMedia()
     updateCall(null)
     setRemoteProfileName(null)
@@ -382,9 +412,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
 
       pc.ontrack = (event) => {
-        const stream = event.streams[0] || new MediaStream([event.track])
-        remoteRef.current = stream
-        setRemoteStream(stream)
+        // Keep one remote MediaStream containing every incoming audio + video track
+        const incoming = event.streams[0]
+        const merged =
+          remoteRef.current && (!incoming || remoteRef.current.id === incoming.id)
+            ? remoteRef.current
+            : new MediaStream(incoming?.getTracks() || [])
+        if (event.track && !merged.getTracks().some((t) => t.id === event.track.id)) {
+          merged.addTrack(event.track)
+        }
+        remoteRef.current = merged
+        setRemoteStream(new MediaStream(merged.getTracks()))
+        void playRemoteMedia()
       }
 
       pc.onconnectionstatechange = () => {
@@ -412,6 +451,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
     }
     pendingIce.current = []
+  }, [])
+
+  const attachLocalTracks = useCallback((pc: RTCPeerConnection, stream: MediaStream) => {
+    for (const track of stream.getTracks()) {
+      if (!pc.getSenders().some((s) => s.track === track)) pc.addTrack(track, stream)
+    }
   }, [])
 
   const buildLocalMedia = useCallback(
@@ -452,9 +497,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const sendOffer = useCallback(
     async (current: ActiveCall, stream: MediaStream) => {
       const pc = await createPeer(current.remoteUserId, current.callId, current.callType)
-      stream.getTracks().forEach((track) => {
-        if (!pc.getSenders().some((s) => s.track === track)) pc.addTrack(track, stream)
-      })
+      attachLocalTracks(pc, stream)
       const offer = await pc.createOffer()
       await pc.setLocalDescription(offer)
       await signal(current.remoteUserId, {
@@ -465,7 +508,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         sdp: pc.localDescription?.toJSON() || offer,
       })
     },
-    [createPeer, signal],
+    [createPeer, attachLocalTracks, signal],
   )
 
   /** Caller receives call_answered / ongoing status: start timer and now open mic/camera. */
@@ -531,13 +574,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
         direction: 'outgoing',
         muted: false,
         cameraOn: callType === 'video',
-        speakerOn: true,
+        // Voice calls default to earpiece (speaker off); video calls default to loudspeaker.
+        speakerOn: callType === 'video',
         answered: false,
         facingMode: 'user',
         startedAt: null,
         elapsed: 0,
       })
       syncCallIdToUrl(callId)
+      // User gesture: unlock ringtone/audio and start remote playback as soon as media arrives.
+      unlockAudio()
+      void playRemoteMedia()
 
       // Persist the call row so the receiver's Answer/Reject can update it reliably
       const { error: insertError } = await supabase.from('calls').insert({
@@ -667,7 +714,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const acceptCall = useCallback(async () => {
     const current = callRef.current
     if (!current || current.status !== 'incoming') return
-    await updateCallRecord(current.callId, 'ongoing', { answered: true })
+    // Unlock audio in the Answer tap so remote voice plays on mobile Chrome/desktop
+    unlockAudio()
+    void playRemoteMedia()
+    // Acquire mic/camera before telling caller to send the offer (so answer has tracks)
+    try {
+      await ensureLocalMedia({ ...current, answered: true })
+    } catch {
+      notify('Microphone or camera unavailable', 'error')
+    }
+    await updateCallRecord(current.callId, 'ongoing')
     startDuration()
     await signal(current.remoteUserId, {
       type: 'call_answered',
@@ -675,12 +731,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
       callType: current.callType,
       conversationId: current.conversationId,
     })
-    // Prepare receiver mic/camera now that the call is answered (caller sends the offer)
-    try {
-      await ensureLocalMedia({ ...current, answered: true })
-    } catch {
-      notify('Microphone or camera unavailable', 'error')
-    }
   }, [updateCallRecord, startDuration, signal, ensureLocalMedia, notify])
 
   const rejectCall = useCallback(() => {
@@ -717,7 +767,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [updateCall])
 
   const toggleSpeaker = useCallback(() => {
-    updateCall({ speakerOn: !callRef.current?.speakerOn })
+    const next = !callRef.current?.speakerOn
+    updateCall({ speakerOn: next })
+    void applySpeakerOutput(next)
   }, [updateCall])
 
   /** Upgrade an answered audio call to video and tell the receiver to enable video. */
@@ -891,40 +943,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
             if (current.status === 'active') {
               void (async () => {
                 try {
+                  // Ensure local mic/camera exist BEFORE attaching tracks and answering.
+                  const local = await ensureLocalMedia(current)
+                  if (!local) return
                   const pc = await createPeer(sig.from, sig.callId, sig.callType)
-                  const local = localRef.current
-                  if (local) {
-                    local.getTracks().forEach((track) => {
-                      if (!pc.getSenders().some((s) => s.track === track)) pc.addTrack(track, local)
-                    })
-                  }
+                  attachLocalTracks(pc, local)
                   if (sig.sdp) {
                     await pc.setRemoteDescription(sig.sdp)
                     await flushIce()
-                    if (pc.signalingState !== 'stable') return
-                    const answer = await pc.createAnswer()
-                    await pc.setLocalDescription(answer)
-                    await signal(sig.from, {
-                      type: 'CALL_ANSWER',
-                      callId: sig.callId,
-                      callType: sig.callType,
-                      sdp: pc.localDescription?.toJSON() || answer,
-                    })
-                  }
-                  if (sig.callType === 'video' && !local?.getVideoTracks().length) {
-                    const vs = await navigator.mediaDevices.getUserMedia({ video: true })
-                    const track = vs.getVideoTracks()[0]
-                    local?.addTrack(track)
-                    pc.addTrack(track, local || vs)
-                    setLocalStream(new MediaStream(local?.getTracks() || [track]))
-                    const offer = await pc.createOffer()
-                    await pc.setLocalDescription(offer)
-                    await signal(sig.from, {
-                      type: 'CALL_OFFER',
-                      callId: sig.callId,
-                      callType: 'video',
-                      sdp: pc.localDescription?.toJSON() || offer,
-                    })
+                    void playRemoteMedia()
+                    if (pc.signalingState === 'have-remote-offer') {
+                      const answer = await pc.createAnswer()
+                      await pc.setLocalDescription(answer)
+                      await signal(sig.from, {
+                        type: 'CALL_ANSWER',
+                        callId: sig.callId,
+                        callType: current.callType,
+                        sdp: pc.localDescription?.toJSON() || answer,
+                      })
+                    }
                   }
                   updateCall({ callType: sig.callType, cameraOn: sig.callType === 'video' })
                 } catch (err) {
@@ -988,6 +1025,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
         handleCallAnswered(current)
       })
       .on('broadcast', { event: 'ICE_CANDIDATE' }, ({ payload }) => {
+        const sig = payload as CallSignal
+        const current = callRef.current
+        if (!current || current.remoteUserId !== sig?.from || current.callId !== sig?.callId) return
+        if (!sig.candidate) return
+        const pc = pcRef.current
+        if (pc?.remoteDescription) {
+          void pc.addIceCandidate(sig.candidate).catch(() => undefined)
+        } else {
+          pendingIce.current.push(sig.candidate)
+        }
+      })
+      .on('broadcast', { event: 'ice_candidate' }, ({ payload }) => {
         const sig = payload as CallSignal
         const current = callRef.current
         if (!current || current.remoteUserId !== sig?.from || current.callId !== sig?.callId) return
@@ -1098,6 +1147,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     updateCall,
     updateCallRecord,
     createPeer,
+    ensureLocalMedia,
+    attachLocalTracks,
     resolveConversationId,
     handleCallAnswered,
     alertMissedCall,
