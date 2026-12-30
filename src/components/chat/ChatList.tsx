@@ -1,5 +1,8 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
+  Bell,
+  BellOff,
+  BellRing,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -33,6 +36,10 @@ import { PinModal } from '../common/PinModal'
 import { ProfileModal } from '../common/ProfileModal'
 import { CallHistory } from '../call/CallHistory'
 import { useCall } from '../../context/CallContext'
+import {
+  getCurrentNotificationPermission,
+  requestNotificationPermission,
+} from '../../lib/notifications'
 
 interface ChatListProps {
   activeId: string | null
@@ -70,6 +77,9 @@ export function ChatList({ activeId, onSelect, onGoStarred, onGoAdmin }: ChatLis
   const [starting, setStarting] = useState(false)
   const [pinOpen, setPinOpen] = useState(false)
   const [folderExpanded, setFolderExpanded] = useState(false)
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => getCurrentNotificationPermission())
   const inlineSearchRef = useRef<HTMLInputElement | null>(null)
   const newChatOpenRef = useRef(false)
   newChatOpenRef.current = newChatOpen
@@ -237,6 +247,39 @@ export function ChatList({ activeId, onSelect, onGoStarred, onGoAdmin }: ChatLis
           <span className="text-lg font-bold tracking-tight text-gradient-purple">NarsiTalk</span>
         </button>
         <div className="flex items-center gap-0.5">
+          <button
+            onClick={async () => {
+              if (notificationPermission === 'granted') {
+                notify('Notifications are enabled', 'info')
+                return
+              }
+              if (notificationPermission === 'denied') {
+                notify('Notifications are blocked — enable them in your browser settings', 'info')
+                return
+              }
+              const result = await requestNotificationPermission()
+              setNotificationPermission(result)
+              if (result === 'granted') notify('Notifications enabled', 'success')
+              else if (result === 'denied') notify('Notification permission denied', 'error')
+            }}
+            className="rounded-full p-2 text-muted transition hover-theme hover:text-violet-400"
+            title={
+              notificationPermission === 'granted'
+                ? 'Notifications enabled'
+                : notificationPermission === 'denied'
+                  ? 'Notifications blocked'
+                  : 'Enable Notifications'
+            }
+            aria-label="Enable Notifications"
+          >
+            {notificationPermission === 'granted' ? (
+              <BellRing className="h-4 w-4 text-violet-400" />
+            ) : notificationPermission === 'denied' ? (
+              <BellOff className="h-4 w-4" />
+            ) : (
+              <Bell className="h-4 w-4" />
+            )}
+          </button>
           <button
             onClick={toggleTheme}
             className="rounded-full p-2 text-muted transition hover-theme hover:text-violet-400"

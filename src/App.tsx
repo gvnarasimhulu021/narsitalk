@@ -5,6 +5,7 @@ import { AuthProvider, useAuth } from './context/AuthContext'
 import { AppProvider } from './context/AppContext'
 import { CALL_ID_CHANGE_EVENT, CallProvider, useCall } from './context/CallContext'
 import { unlockAudio } from './lib/callAudio'
+import { requestNotificationPermission } from './lib/notifications'
 import { ThemeProvider } from './context/ThemeContext'
 import { CallOverlay } from './components/call/CallOverlay'
 import { Toasts } from './components/common/Toasts'
@@ -111,11 +112,15 @@ export default function App() {
   useEffect(() => {
     // Unlock the shared AudioContext on the first tap/click anywhere in the app
     // so incoming call ringtones play reliably on mobile Chrome and desktop browsers.
-    window.addEventListener('pointerdown', unlockAudio, { once: true })
-    window.addEventListener('keydown', unlockAudio, { once: true })
+    const onFirstGesture = () => {
+      unlockAudio()
+      void requestNotificationPermission()
+    }
+    window.addEventListener('pointerdown', onFirstGesture, { once: true })
+    window.addEventListener('keydown', onFirstGesture, { once: true })
     return () => {
-      window.removeEventListener('pointerdown', unlockAudio)
-      window.removeEventListener('keydown', unlockAudio)
+      window.removeEventListener('pointerdown', onFirstGesture)
+      window.removeEventListener('keydown', onFirstGesture)
     }
   }, [])
 

@@ -9,6 +9,7 @@ import {
 } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
+import { requestNotificationPermission } from '../lib/notifications'
 import type { Announcement, Profile } from '../lib/types'
 
 interface AuthValue {
@@ -54,13 +55,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     supabase.auth.getSession().then(async ({ data }) => {
       if (!active) return
       setSession(data.session)
-      if (data.session?.user.id) await loadProfile(data.session.user.id)
+      if (data.session?.user.id) {
+        void requestNotificationPermission()
+        await loadProfile(data.session.user.id)
+      }
       setLoading(false)
     })
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession)
       if (nextSession?.user.id) {
+        void requestNotificationPermission()
         void loadProfile(nextSession.user.id)
       } else {
         setProfile(null)

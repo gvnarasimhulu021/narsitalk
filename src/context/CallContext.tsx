@@ -18,6 +18,7 @@ import {
   playRemoteMedia,
 } from '../lib/callMedia'
 import { stopRingtone, unlockAudio } from '../lib/callAudio'
+import { showBackgroundNotification } from '../lib/notifications'
 import type {
   CallLogStatus,
   CallLogType,
@@ -32,6 +33,14 @@ import { useApp } from './AppContext'
 export type GlobalCallStatus = 'idle' | 'calling' | 'ringing' | 'connected'
 
 export type AudioOutputMode = 'earpiece' | 'speaker' | 'bluetooth'
+
+function notifyIncomingCall(callerName: string, callType: CallType) {
+  showBackgroundNotification(
+    callerName || 'NarsiTalk',
+    callType === 'video' ? 'Incoming video call' : 'Incoming voice call',
+    'narsitalk-incoming-call',
+  )
+}
 
 export interface ActiveCall {
   status: CallStatus
@@ -1114,6 +1123,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
         if (sig.callerName) setRemoteProfileName(sig.callerName)
         incomingDbHandled.current.add(sig.callId)
+        notifyIncomingCall(sig.callerName || remoteProfileNameRef.current || 'Someone', sig.callType)
         updateCall({
           status: 'incoming',
           callType: sig.callType,
@@ -1185,6 +1195,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           return
         }
         offerRef.current = sig.sdp || null
+        notifyIncomingCall(sig.callerName || remoteProfileNameRef.current || 'Someone', sig.callType)
         updateCall({
           status: 'incoming',
           callType: sig.callType,
@@ -1436,6 +1447,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         if (cancelled || callRef.current) return
         const callerName = caller?.display_name || caller?.email?.split('@')[0] || 'NarsiTalk user'
         setRemoteProfileName(callerName)
+        notifyIncomingCall(callerName, fromLogType(rec.call_type))
         updateCall({
           status: 'incoming',
           callType: fromLogType(rec.call_type),

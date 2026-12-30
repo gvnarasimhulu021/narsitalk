@@ -11,6 +11,7 @@ import {
 import { supabase } from '../lib/supabase'
 import { cacheLocalPinHash, getLocalPinHash, hashPin } from '../lib/crypto'
 import { deleteMedia, downloadMedia, uploadMedia } from '../lib/storage'
+import { showBackgroundNotification } from '../lib/notifications'
 import type {
   BlockedUser,
   Conversation,
@@ -119,6 +120,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [reactions, setReactions] = useState<Reaction[]>([])
   const [starred, setStarred] = useState<StarredMessage[]>([])
   const [profilesById, setProfilesById] = useState<Record<string, Profile>>({})
+  const profilesRef = useRef<Record<string, Profile>>({})
+  profilesRef.current = profilesById
   const [typingByConversation, setTypingByConversation] = useState<
     Record<string, Record<string, number>>
   >({})
@@ -437,7 +440,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return
           }
           const msg = payload.new as Message
-          upsertRealtimeMessage(msg, msg.conversation_id, isExpired(msg))
+          const expired = isExpired(msg)
+          if (
+            payload.eventType === 'INSERT' &&
+            msg?.sender_id &&
+            msg.sender_id !== me &&
+            !expired &&
+            !msg.is_deleted &&
+            document.visibilityState === 'hidden'
+          ) {
+            const sender = profilesRef.current[msg.sender_id]
+            const senderName =
+              sender?.display_name || sender?.email?.split('@')[0] || 'New message'
+            const preview =
+              msg.body || (msg.media_type ? `${msg.media_type} message` : 'New message')
+            showBackgroundNotification(
+              senderName,
+              preview,
+              `narsitalk-msg-${msg.conversation_id}`,
+            )
+          }
+          upsertRealtimeMessage(msg, msg.conversation_id, expired)
           scheduleRefreshChats()
           void refreshStarred()
         },
