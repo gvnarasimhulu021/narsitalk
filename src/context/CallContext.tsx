@@ -10,7 +10,7 @@ import {
 } from 'react'
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
-import { applySpeakerOutput, playRemoteMedia } from '../lib/callMedia'
+import { applySpeakerOutput, defaultSpeakerOn, playRemoteMedia } from '../lib/callMedia'
 import { stopRingtone, unlockAudio } from '../lib/callAudio'
 import type {
   CallLogStatus,
@@ -574,8 +574,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
         direction: 'outgoing',
         muted: false,
         cameraOn: callType === 'video',
-        // Voice calls default to earpiece (speaker off); video calls default to loudspeaker.
-        speakerOn: callType === 'video',
+        // Laptop: speaker ON by default. Mobile: voice = earpiece (OFF), video = loudspeaker (ON).
+        speakerOn: defaultSpeakerOn(callType),
         answered: false,
         facingMode: 'user',
         startedAt: null,
@@ -677,7 +677,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         direction: rec.caller_id === me ? 'outgoing' : 'incoming',
         muted: false,
         cameraOn: rec.call_type === 'video',
-        speakerOn: true,
+        speakerOn: defaultSpeakerOn(fromLogType(rec.call_type)),
         answered,
         facingMode: 'user',
         startedAt,
@@ -696,7 +696,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
             direction: rec.caller_id === me ? 'outgoing' : 'incoming',
             muted: false,
             cameraOn: rec.call_type === 'video',
-            speakerOn: true,
+            speakerOn: defaultSpeakerOn(fromLogType(rec.call_type)),
             answered: true,
             facingMode: 'user',
             startedAt,
@@ -794,7 +794,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
         pc.addTrack(videoTrack, stream)
       }
       setLocalStream(new MediaStream(stream.getTracks()))
-      updateCall({ callType: 'video', cameraOn: true })
+      // Video calls should use loudspeaker by default.
+      updateCall({ callType: 'video', cameraOn: true, speakerOn: true })
+      void applySpeakerOutput(true)
       await signal(current.remoteUserId, {
         type: 'switch_to_video',
         callId: current.callId,
@@ -925,7 +927,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           direction: 'incoming',
           muted: false,
           cameraOn: sig.callType === 'video',
-          speakerOn: true,
+          speakerOn: defaultSpeakerOn(sig.callType),
           answered: false,
           facingMode: 'user',
           startedAt: null,
@@ -994,7 +996,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           direction: 'incoming',
           muted: false,
           cameraOn: sig.callType === 'video',
-          speakerOn: true,
+          speakerOn: defaultSpeakerOn(sig.callType),
           answered: false,
           facingMode: 'user',
           startedAt: null,
@@ -1195,7 +1197,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           direction: 'incoming',
           muted: false,
           cameraOn: rec.call_type === 'video',
-          speakerOn: true,
+          speakerOn: defaultSpeakerOn(fromLogType(rec.call_type)),
           answered: false,
           facingMode: 'user',
           startedAt: null,

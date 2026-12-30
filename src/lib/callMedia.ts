@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Shared references to the global overlay's remote playback elements.
  * Lets ontrack / user gestures start playback immediately (autoplay policy),
  * and lets the speaker toggle route output without ever muting remote audio.
@@ -8,13 +8,28 @@ import { unlockAudio } from './callAudio'
 export const remoteAudioEl: { current: HTMLAudioElement | null } = { current: null }
 export const remoteVideoEl: { current: HTMLVideoElement | null } = { current: null }
 
+export function isMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+}
+
+/**
+ * Laptop: default speaker ON (normal output).
+ * Mobile: voice calls default to earpiece (speaker OFF), video calls to loudspeaker ON.
+ */
+export function defaultSpeakerOn(callType: 'audio' | 'video'): boolean {
+  if (callType === 'video') return true
+  return !isMobileDevice()
+}
+
 /** Plays remote audio/video. Returns false if the browser blocked autoplay. */
 export async function playRemoteMedia(): Promise<boolean> {
   let allowed = true
   const audio = remoteAudioEl.current
   if (audio?.srcObject) {
     audio.muted = false
-    audio.volume = 1
+    // Never set volume to 0. Leave routing/level to applySpeakerOutput.
+    if (!Number.isFinite(audio.volume) || audio.volume <= 0) audio.volume = 1
     try {
       await audio.play()
     } catch {
@@ -40,30 +55,46 @@ export async function enableRemoteAudio(): Promise<boolean> {
 }
 
 /**
- * Best-effort loudspeaker / earpiece output selection.
- * Remote audio is NEVER muted here — the speaker toggle only picks an output
- * sink where the browser exposes one, and keeps volume at 1.0.
+ * Earpiece vs loudspeaker routing for the remote <audio> element.
+ * NEVER mutes remote audio and NEVER sets volume to 0.
  */
 export async function applySpeakerOutput(speakerOn: boolean) {
-  const targets = [remoteAudioEl.current, remoteVideoEl.current].filter(
-    (el): el is HTMLAudioElement | HTMLVideoElement => Boolean(el),
-  )
-  for (const el of targets) {
-    el.muted = false
-    el.volume = 1
+  const audio = remoteAudioEl.current
+  const video = remoteVideoEl.current
+  if (video) video.muted = false
+  if (audio) {
+    audio.muted = false
+    // Soft level for mobile earpiece default; full level for loudspeaker.
+    audio.volume = speakerOn ? 1.0 : 0.4
   }
-  const anyEl = targets[0] as
-    | (HTMLMediaElement & { setSinkId?: (id: string) => Promise<void> })
-    | undefined
-  if (!anyEl?.setSinkId) return
+
+  const sinkEl = audio as
+    | (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> })
+    | null
+  if (!sinkEl?.setSinkId || !navigator.mediaDevices?.enumerateDevices) return
   try {
-    const devices = await navigator.mediaDevices?.enumerateDevices?.()
-    const outputs = devices?.filter((d) => d.kind === 'audiooutput') || []
-    const wanted = speakerOn
-      ? outputs.find((d) => /speaker|loudspeaker/i.test(d.label))
-      : outputs.find((d) => /earpiece|receiver|handset/i.test(d.label))
-    await anyEl.setSinkId(wanted?.deviceId || 'default')
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    const outputs = devices.filter((d) => d.kind === 'audiooutput')
+
+    if (speakerOn) {
+      const speaker = outputs.find((d) => /speaker/i.test(d.label))
+      await sinkEl.setSinkId(speaker?.deviceId || 'default')
+      if (sinkEl) sinkEl.volume = 1.0
+    } else {
+      const earpiece = outputs.find((d) => /earpiece|handset|receiver|phone/i.test(d.label))
+      if (earpiece) {
+        await sinkEl.setSinkId(earpiece.deviceId)
+      }
+      // Keep soft audible volume even when browser can't switch to a physical earpiece.
+      sinkEl.volume = 0.4
+    }
   } catch {
-    // setSinkId is unsupported or denied; default output remains audible
+    // setSinkId unsupported/denied (Safari/iOS etc.) — volume fallback above still applies
+  }
+
+  // Ensure remote audio remains audible after sink changes
+  if (audio) {
+    audio.muted = false
+    audio.volume = speakerOn ? 1.0 : 0.4
   }
 }

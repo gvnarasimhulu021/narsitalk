@@ -69,6 +69,7 @@ export function CallOverlay() {
   const peer = activeCall?.remoteUserId ? profilesById[activeCall.remoteUserId] : null
   const name =
     remoteProfileName || peer?.display_name || peer?.email?.split('@')[0] || 'NarsiTalk user'
+  const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
 
   // Split remote stream: <audio> carries voice, <video> carries video only.
   // Both are NEVER muted; no double-audio/echo.
@@ -93,7 +94,7 @@ export function CallOverlay() {
     if (audio) {
       audio.srcObject = remoteAudioOnly
       audio.muted = false
-      audio.volume = 1
+      // Volume/routing handled by applySpeakerOutput (earpiece=0.4, speaker=1.0). Never mute/zero.
     }
     const video = remoteVideoRef.current
     if (video) {
@@ -328,21 +329,38 @@ export function CallOverlay() {
           </>
         ) : (
           <>
-            <CallControl
-              label={
-                activeCall.speakerOn
-                  ? 'Speaker on (tap for earpiece)'
-                  : 'Speaker off (tap for loudspeaker)'
-              }
-              active={activeCall.speakerOn}
+            <button
               onClick={toggleSpeaker}
+              title={
+                activeCall.speakerOn
+                  ? isMobile
+                    ? 'Loudspeaker on (tap for earpiece)'
+                    : 'Speaker on'
+                  : isMobile
+                    ? 'Earpiece (tap for loudspeaker)'
+                    : 'Speaker off'
+              }
+              aria-label={
+                activeCall.speakerOn
+                  ? isMobile
+                    ? 'Loudspeaker on (tap for earpiece)'
+                    : 'Speaker on'
+                  : isMobile
+                    ? 'Earpiece (tap for loudspeaker)'
+                    : 'Speaker off'
+              }
+              className={`flex h-14 w-14 items-center justify-center rounded-full border transition ${
+                activeCall.speakerOn
+                  ? 'border-violet-400/60 bg-violet-500/35 text-white shadow-[0_0_0_1px_rgba(167,139,250,0.25)]'
+                  : 'border-white/10 bg-white/5 text-white/55 hover:bg-white/10'
+              }`}
             >
               {activeCall.speakerOn ? (
                 <Volume2 className="h-5 w-5" />
               ) : (
                 <VolumeX className="h-5 w-5" />
               )}
-            </CallControl>
+            </button>
 
             {isConnected && (
               <>
