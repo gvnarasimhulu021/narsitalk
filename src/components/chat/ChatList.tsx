@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+﻿import { useEffect, useMemo, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -199,7 +199,7 @@ export function ChatList({ activeId, onSelect, onGoStarred, onGoAdmin }: ChatLis
   }
 
   return (
-    <aside className="surface flex h-full w-full flex-col border-r pb-16 md:w-[30%] md:min-w-[320px] md:max-w-[420px]">
+    <aside className="surface relative flex h-full w-full flex-col border-r md:w-[30%] md:min-w-[320px] md:max-w-[420px]">
       {/* Top bar: user avatar button + NarsiTalk (no chat bubble logo) */}
       <div className="flex items-center justify-between px-3.5 pb-1 pt-2">
         <button
@@ -250,7 +250,7 @@ export function ChatList({ activeId, onSelect, onGoStarred, onGoAdmin }: ChatLis
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search chats…"
+                placeholder="Search chatsâ€¦"
                 className="min-w-0 flex-1 bg-transparent text-sm text-main outline-none placeholder:text-muted"
               />
               {search && (
@@ -299,7 +299,7 @@ export function ChatList({ activeId, onSelect, onGoStarred, onGoAdmin }: ChatLis
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold text-main">Locked Chats</span>
                     <span className="block text-[11px] text-muted">
-                      {lockedChats.length} chat{lockedChats.length === 1 ? '' : 's'} · PIN protected
+                      {lockedChats.length} chat{lockedChats.length === 1 ? '' : 's'} Â· PIN protected
                     </span>
                   </span>
                   {lockedFolderUnlocked ? (
@@ -363,8 +363,13 @@ export function ChatList({ activeId, onSelect, onGoStarred, onGoAdmin }: ChatLis
       )}
       {bottomTab === 'calls' && <CallHistory />}
 
-      {/* Fixed bottom navigation: Chats & Calls */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 flex h-16 border-t border-theme surface md:inset-x-auto md:w-[30%] md:min-w-[320px] md:max-w-[420px]">
+      {/* Bottom navigation: fixed on mobile, constrained to sidebar on desktop */}
+      <nav
+        className={cn(
+          'fixed inset-x-0 bottom-0 z-40 flex h-16 border-t border-theme surface md:static md:inset-auto md:z-auto md:w-full md:min-w-0 md:max-w-none',
+          activeId && 'hidden md:flex',
+        )}
+      >
         <button
           onClick={() => setBottomTab('chats')}
           className={cn(
@@ -400,12 +405,12 @@ export function ChatList({ activeId, onSelect, onGoStarred, onGoAdmin }: ChatLis
         </button>
       </nav>
 
-      {/* Fixed bottom-right new-chat FAB above bottom nav */}
+      {/* New chat FAB: above mobile bottom nav, or above sidebar bottom nav on desktop */}
       <button
         onClick={() => setNewChatOpen(true)}
         className={cn(
-          'fixed bottom-20 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-[#7C3AED] text-white shadow-xl shadow-violet-950/50 transition hover:bg-[#8B5CF6] active:scale-95',
-          activeId && 'md:hidden',
+          'fixed bottom-20 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-[#7C3AED] text-white shadow-xl shadow-violet-950/50 transition hover:bg-[#8B5CF6] active:scale-95 md:absolute md:bottom-20 md:right-4 md:z-30',
+          activeId && 'hidden md:flex',
         )}
         title="New chat"
         aria-label="New chat"
@@ -483,7 +488,7 @@ export function ChatList({ activeId, onSelect, onGoStarred, onGoAdmin }: ChatLis
                         {displayName(p)}
                       </span>
                       <span className="block truncate text-[11px] text-muted">
-                        {[p.email, p.phone].filter(Boolean).join(' · ') || 'NarsiTalk user'}
+                        {[p.email, p.phone].filter(Boolean).join(' Â· ') || 'NarsiTalk user'}
                       </span>
                     </span>
                     {p.id === profile?.id && (
@@ -550,17 +555,17 @@ function ChatRow({
       : lastMessage.is_view_once
         ? lastMessage.viewed_at
           ? 'Opened a view-once photo'
-          : '🔒 Photo'
+          : 'ðŸ”’ Photo'
         : lastMessage.media_type === 'image'
-          ? `📷 ${lastMessage.body || 'Photo'}`
+          ? `ðŸ“· ${lastMessage.body || 'Photo'}`
           : lastMessage.media_type === 'video'
-            ? '🎬 Video'
+            ? 'ðŸŽ¬ Video'
             : lastMessage.media_type === 'document'
-              ? `📄 ${lastMessage.body || 'Document'}`
+              ? `ðŸ“„ ${lastMessage.body || 'Document'}`
               : lastMessage.media_type === 'audio'
-                ? '🎤 Voice note'
+                ? 'ðŸŽ¤ Voice note'
                 : lastMessage.media_type === 'location'
-                  ? '📍 Live location'
+                  ? 'ðŸ“ Live location'
                   : `${!isNote && lastMessage.sender_id === member.user_id ? 'You: ' : ''}${lastMessage.body}`
     : isNote
       ? 'Only you can see this'
@@ -617,3 +622,7 @@ function ChatRow({
     </button>
   )
 }
+
+
+
+

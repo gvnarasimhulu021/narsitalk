@@ -1,4 +1,4 @@
-import {
+﻿import {
   createContext,
   useCallback,
   useContext,
@@ -10,7 +10,12 @@ import {
 } from 'react'
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
-import { applySpeakerOutput, defaultSpeakerOn, playRemoteMedia } from '../lib/callMedia'
+import {
+  applyAudioOutput,
+  defaultAudioOutputMode,
+  detectBluetoothAudioOutput,
+  playRemoteMedia,
+} from '../lib/callMedia'
 import { stopRingtone, unlockAudio } from '../lib/callAudio'
 import type {
   CallLogStatus,
@@ -25,6 +30,8 @@ import { useApp } from './AppContext'
 
 export type GlobalCallStatus = 'idle' | 'calling' | 'ringing' | 'connected'
 
+export type AudioOutputMode = 'earpiece' | 'speaker' | 'bluetooth'
+
 export interface ActiveCall {
   status: CallStatus
   callType: CallType
@@ -35,6 +42,7 @@ export interface ActiveCall {
   muted: boolean
   cameraOn: boolean
   speakerOn: boolean
+  audioOutputMode: AudioOutputMode
   answered: boolean
   facingMode: 'user' | 'environment'
   startedAt: number | null
@@ -55,7 +63,11 @@ interface CallValue {
   rejectCall: () => void
   endCall: (reason?: string) => void
   toggleMute: () => void
-  toggleSpeaker: () => void
+  setAudioOutputMode: (mode: AudioOutputMode) => void
+  audioOutputMode: AudioOutputMode
+  bluetoothDeviceId: string | null
+  isBluetoothConnected: boolean
+  refreshAudioOutputs: () => Promise<void>
   toggleCamera: () => Promise<void>
   switchToVideo: () => Promise<void>
   switchCamera: () => Promise<void>
@@ -144,6 +156,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null)
   const [remoteProfileName, setRemoteProfileName] = useState<string | null>(null)
   const [missedCalls, setMissedCalls] = useState<CallRecord[]>([])
+  const [bluetoothDeviceId, setBluetoothDeviceId] = useState<string | null>(null)
   const [seenMissedIds, setSeenMissedIds] = useState<Set<string>>(() => {
     try {
       return new Set(
@@ -169,9 +182,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const answeredHandled = useRef<Set<string>>(new Set())
   const incomingDbHandled = useRef<Set<string>>(new Set())
   const remoteProfileNameRef = useRef<string | null>(null)
+  const bluetoothDeviceIdRef = useRef<string | null>(null)
 
   callRef.current = call
   remoteProfileNameRef.current = remoteProfileName
+  bluetoothDeviceIdRef.current = bluetoothDeviceId
+
 
   const readCall = useCallback((): ActiveCall | null => callRef.current, [])
 
@@ -191,6 +207,45 @@ export function CallProvider({ children }: { children: ReactNode }) {
     callRef.current = next
     setCall(next)
   }, [])
+
+  const refreshAudioOutputs = useCallback(async () => {
+    const id = await detectBluetoothAudioOutput()
+    setBluetoothDeviceId(id)
+    bluetoothDeviceIdRef.current = id
+    // If bluetooth was selected but device disappeared, fall back to loudspeaker.
+    const current = callRef.current
+    if (current?.audioOutputMode === 'bluetooth' && !id) {
+      updateCall({ audioOutputMode: 'speaker', speakerOn: true })
+      void applyAudioOutput('speaker', null)
+    }
+  }, [updateCall])
+
+  useEffect(() => {
+    void refreshAudioOutputs()
+    const md = navigator.mediaDevices as MediaDevices & {
+      addEventListener?: (type: string, listener: () => void) => void
+      removeEventListener?: (type: string, listener: () => void) => void
+    }
+    const onChange = () => void refreshAudioOutputs()
+    md.addEventListener?.('devicechange', onChange)
+    return () => md.removeEventListener?.('devicechange', onChange)
+  }, [refreshAudioOutputs])
+
+  const setAudioOutputMode = useCallback(
+    (mode: AudioOutputMode) => {
+      const current = callRef.current
+      const nextMode: AudioOutputMode =
+        mode === 'bluetooth' && !bluetoothDeviceIdRef.current ? 'speaker' : mode
+      updateCall({
+        audioOutputMode: nextMode,
+        speakerOn: nextMode !== 'earpiece',
+      })
+      void applyAudioOutput(nextMode, bluetoothDeviceIdRef.current)
+      if (current) void playRemoteMedia()
+    },
+    [updateCall],
+  )
+
 
   /**
    * Sends a broadcast on the receiver's exact channel supabase.channel(`call:${to}`).
@@ -575,7 +630,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
         muted: false,
         cameraOn: callType === 'video',
         // Laptop: speaker ON by default. Mobile: voice = earpiece (OFF), video = loudspeaker (ON).
-        speakerOn: defaultSpeakerOn(callType),
+        audioOutputMode: defaultAudioOutputMode(callType),
+        speakerOn: defaultAudioOutputMode(callType) !== 'earpiece',
         answered: false,
         facingMode: 'user',
         startedAt: null,
@@ -585,6 +641,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       // User gesture: unlock ringtone/audio and start remote playback as soon as media arrives.
       unlockAudio()
       void playRemoteMedia()
+      void refreshAudioOutputs()
+      void applyAudioOutput(defaultAudioOutputMode(callType), bluetoothDeviceIdRef.current)
 
       // Persist the call row so the receiver's Answer/Reject can update it reliably
       const { error: insertError } = await supabase.from('calls').insert({
@@ -602,7 +660,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         cleanup()
         return
       }
-      // User hung up before the row was created — remove the orphaned calling row
+      // User hung up before the row was created â€” remove the orphaned calling row
       if (readCall()?.callId !== callId) {
         void supabase.from('calls').delete().eq('id', callId)
         return
@@ -633,6 +691,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       updateCallRecord,
       finishCall,
       notify,
+      refreshAudioOutputs,
     ],
   )
 
@@ -677,7 +736,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
         direction: rec.caller_id === me ? 'outgoing' : 'incoming',
         muted: false,
         cameraOn: rec.call_type === 'video',
-        speakerOn: defaultSpeakerOn(fromLogType(rec.call_type)),
+        audioOutputMode: defaultAudioOutputMode(fromLogType(rec.call_type)),
+        speakerOn: defaultAudioOutputMode(fromLogType(rec.call_type)) !== 'earpiece',
         answered,
         facingMode: 'user',
         startedAt,
@@ -696,7 +756,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
             direction: rec.caller_id === me ? 'outgoing' : 'incoming',
             muted: false,
             cameraOn: rec.call_type === 'video',
-            speakerOn: defaultSpeakerOn(fromLogType(rec.call_type)),
+            audioOutputMode: defaultAudioOutputMode(fromLogType(rec.call_type)),
+        speakerOn: defaultAudioOutputMode(fromLogType(rec.call_type)) !== 'earpiece',
             answered: true,
             facingMode: 'user',
             startedAt,
@@ -766,11 +827,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   }, [updateCall])
 
-  const toggleSpeaker = useCallback(() => {
-    const next = !callRef.current?.speakerOn
-    updateCall({ speakerOn: next })
-    void applySpeakerOutput(next)
-  }, [updateCall])
 
   /** Upgrade an answered audio call to video and tell the receiver to enable video. */
   const switchToVideo = useCallback(async () => {
@@ -796,7 +852,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setLocalStream(new MediaStream(stream.getTracks()))
       // Video calls should use loudspeaker by default.
       updateCall({ callType: 'video', cameraOn: true, speakerOn: true })
-      void applySpeakerOutput(true)
+      void applyAudioOutput('speaker', bluetoothDeviceIdRef.current)
       await signal(current.remoteUserId, {
         type: 'switch_to_video',
         callId: current.callId,
@@ -927,7 +983,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
           direction: 'incoming',
           muted: false,
           cameraOn: sig.callType === 'video',
-          speakerOn: defaultSpeakerOn(sig.callType),
+          audioOutputMode: defaultAudioOutputMode(sig.callType),
+          speakerOn: defaultAudioOutputMode(sig.callType) !== 'earpiece',
           answered: false,
           facingMode: 'user',
           startedAt: null,
@@ -996,7 +1053,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
           direction: 'incoming',
           muted: false,
           cameraOn: sig.callType === 'video',
-          speakerOn: defaultSpeakerOn(sig.callType),
+          audioOutputMode: defaultAudioOutputMode(sig.callType),
+          speakerOn: defaultAudioOutputMode(sig.callType) !== 'earpiece',
           answered: false,
           facingMode: 'user',
           startedAt: null,
@@ -1197,7 +1255,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
           direction: 'incoming',
           muted: false,
           cameraOn: rec.call_type === 'video',
-          speakerOn: defaultSpeakerOn(fromLogType(rec.call_type)),
+          audioOutputMode: defaultAudioOutputMode(fromLogType(rec.call_type)),
+        speakerOn: defaultAudioOutputMode(fromLogType(rec.call_type)) !== 'earpiece',
           answered: false,
           facingMode: 'user',
           startedAt: null,
@@ -1343,6 +1402,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
     })
   }, [call?.remoteUserId, getProfile])
 
+  const audioOutputMode: AudioOutputMode =
+    call?.audioOutputMode || defaultAudioOutputMode(call?.callType || 'audio')
+  const isBluetoothConnected = Boolean(bluetoothDeviceId)
+
   const value: CallValue = {
     call,
     activeCall: call,
@@ -1358,7 +1421,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
     rejectCall,
     endCall,
     toggleMute,
-    toggleSpeaker,
+    setAudioOutputMode,
+    audioOutputMode,
+    bluetoothDeviceId,
+    isBluetoothConnected,
+    refreshAudioOutputs,
     toggleCamera,
     switchToVideo,
     switchCamera,
@@ -1375,3 +1442,6 @@ export function useCall(): CallValue {
   if (!ctx) throw new Error('useCall must be used inside CallProvider')
   return ctx
 }
+
+
+

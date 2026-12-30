@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+﻿import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Ban,
@@ -115,14 +115,42 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
     ? `${messages[messages.length - 1].id}:${messages[messages.length - 1].created_at}`
     : ''
 
+  const prevConvId = useRef<string | null>(null)
+  const prevLastKey = useRef<string>('')
+
   useEffect(() => {
+    if (loadingMessages) return
+
     if (initialHighlight && messages.some((m) => m.id === initialHighlight)) {
       window.setTimeout(() => jumpTo(initialHighlight), 250)
-    } else {
+      prevConvId.current = conv.id
+      prevLastKey.current = lastMessageKey
+      return
+    }
+
+    const isNewChat = prevConvId.current !== conv.id
+    const isNewMessage = prevLastKey.current !== lastMessageKey
+    const el = scrollRef.current
+    const distanceFromBottom = el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0
+    const nearBottom = distanceFromBottom < 140
+
+    if (isNewChat) {
+      // Opening a chat: always land on the latest message.
+      requestAnimationFrame(() => {
+        bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
+        window.setTimeout(() => {
+          bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
+        }, 60)
+      })
+    } else if (isNewMessage && nearBottom) {
+      // New realtime message while reading near bottom: smooth scroll.
       bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
     }
+
+    prevConvId.current = conv.id
+    prevLastKey.current = lastMessageKey
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lastMessageKey, conv.id, initialHighlight])
+  }, [lastMessageKey, conv.id, initialHighlight, loadingMessages])
 
   const typingUsers = useMemo(() => {
     const map = typingByConversation[conv.id] || {}
@@ -186,7 +214,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
               {isNote
                 ? 'Only you can see this chat'
                 : typingUsers.length
-                  ? `${typingUsers.join(', ')} typing…`
+                  ? `${typingUsers.join(', ')} typingâ€¦`
                   : formatLastSeen(other?.last_seen, Boolean(other?.is_online))}
             </p>
           </div>
@@ -237,7 +265,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
             autoFocus
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
-            placeholder="Search messages…"
+            placeholder="Search messagesâ€¦"
             className="flex-1 bg-transparent text-sm text-main outline-none placeholder:text-muted"
           />
           {searchText && (
@@ -264,7 +292,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
               <span className="block truncate text-xs text-main">
                 {pinnedMessage.is_deleted
                   ? 'This message was deleted'
-                  : pinnedMessage.body || (pinnedMessage.media_type ? `📎 ${pinnedMessage.media_type}` : '')}
+                  : pinnedMessage.body || (pinnedMessage.media_type ? `ðŸ“Ž ${pinnedMessage.media_type}` : '')}
               </span>
             </span>
           </button>
@@ -310,7 +338,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
               {searchText
                 ? 'Try another search term'
                 : isNote
-                  ? 'Save reminders, links, or thoughts here — only you can see them.'
+                  ? 'Save reminders, links, or thoughts here â€” only you can see them.'
                   : 'Say hello! Messages are end-to-end encrypted in transit.'}
             </p>
           </div>
@@ -372,7 +400,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
               <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-violet-400 [animation-delay:-0.15s]" />
               <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-violet-400" />
             </span>
-            <span>{typingUsers.join(', ')} typing…</span>
+            <span>{typingUsers.join(', ')} typingâ€¦</span>
           </div>
         )}
         <div ref={bottomRef} />
@@ -422,3 +450,4 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
     </section>
   )
 }
+

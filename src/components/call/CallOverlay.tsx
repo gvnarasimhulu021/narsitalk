@@ -1,19 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+﻿import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Bluetooth,
+  Check,
   Mic,
   MicOff,
   Phone,
   PhoneOff,
   RefreshCcw,
+  Speaker,
   Video,
   VideoOff,
+  Volume1,
   Volume2,
-  VolumeX,
 } from 'lucide-react'
 import { useCall } from '../../context/CallContext'
 import { useApp } from '../../context/AppContext'
 import {
-  applySpeakerOutput,
+  applyAudioOutput,
   enableRemoteAudio,
   playRemoteMedia,
   remoteAudioEl,
@@ -52,7 +55,11 @@ export function CallOverlay() {
     rejectCall,
     endCall,
     toggleMute,
-    toggleSpeaker,
+    setAudioOutputMode,
+    audioOutputMode,
+    bluetoothDeviceId,
+    isBluetoothConnected,
+    refreshAudioOutputs,
     toggleCamera,
     switchToVideo,
     switchCamera,
@@ -65,11 +72,15 @@ export function CallOverlay() {
 
   const [audioBlocked, setAudioBlocked] = useState(false)
   const [pipPos, setPipPos] = useState<{ x: number; y: number } | null>(null)
+  const [showAudioMenu, setShowAudioMenu] = useState(false)
+
+  useEffect(() => {
+    setShowAudioMenu(false)
+  }, [activeCall?.callId, callStatus])
 
   const peer = activeCall?.remoteUserId ? profilesById[activeCall.remoteUserId] : null
   const name =
     remoteProfileName || peer?.display_name || peer?.email?.split('@')[0] || 'NarsiTalk user'
-  const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
 
   // Split remote stream: <audio> carries voice, <video> carries video only.
   // Both are NEVER muted; no double-audio/echo.
@@ -94,19 +105,20 @@ export function CallOverlay() {
     if (audio) {
       audio.srcObject = remoteAudioOnly
       audio.muted = false
-      // Volume/routing handled by applySpeakerOutput (earpiece=0.4, speaker=1.0). Never mute/zero.
+      // Volume/routing handled by applyAudioOutput (earpiece=0.4, speaker/bluetooth=1.0). Never mute/zero.
     }
     const video = remoteVideoRef.current
     if (video) {
       video.srcObject = remoteVideoOnly
       video.muted = false
     }
-    void applySpeakerOutput(Boolean(activeCall?.speakerOn))
+    void refreshAudioOutputs()
+    void applyAudioOutput(audioOutputMode, bluetoothDeviceId)
     void playRemoteMedia().then((ok) => {
       if (!ok && (remoteAudioOnly || remoteVideoOnly)) setAudioBlocked(true)
       else if (ok) setAudioBlocked(false)
     })
-  }, [remoteAudioOnly, remoteVideoOnly, activeCall?.speakerOn])
+  }, [remoteAudioOnly, remoteVideoOnly, audioOutputMode, bluetoothDeviceId, refreshAudioOutputs])
 
   useEffect(
     () => () => {
@@ -217,15 +229,19 @@ export function CallOverlay() {
       )}
 
       {/* Top row */}
-      <div className="relative z-10 flex w-full max-w-lg items-center justify-between">
-        <span className="rounded-full border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-violet-300">
-          NarsiTalk {activeCall.callType === 'video' ? 'Video' : 'Voice'} Call
-        </span>
-        {isConnected && (
-          <span className="rounded-full border border-white/10 bg-black/40 px-3 py-1.5 font-mono text-xs">
-            {statusText}
-          </span>
-        )}
+      <div className="relative z-10 flex w-full items-start justify-between">
+        <div className="flex items-center gap-2">
+          {!(isConnected && activeCall.callType === 'video') && (
+            <span className="rounded-full border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-violet-300">
+              NarsiTalk {activeCall.callType === 'video' ? 'Video' : 'Voice'} Call
+            </span>
+          )}
+          {isConnected && (
+            <span className="rounded-full border border-white/10 bg-black/45 px-3 py-1.5 font-mono text-xs text-white shadow-lg">
+              {statusText}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Freely draggable self-view PiP (finger and mouse via Pointer Events) */}
@@ -262,31 +278,27 @@ export function CallOverlay() {
 
       <PipBoundsSync active={showLocalPip} setPipPos={setPipPos} />
 
-      {/* Avatar, name, status, live timer */}
-      <div className="relative z-10 flex w-full flex-col items-center text-center">
-        {!showRemoteVideo && (
-          <div
-            className={`rounded-full ${isIncoming || callStatus === 'calling' ? 'animate-pulse-ring' : ''}`}
-          >
-            <Avatar size="xl" profile={peer} className="scale-125" />
-          </div>
-        )}
-        <h2
-          className={`${showRemoteVideo ? 'mt-2' : 'mt-8'} text-2xl font-bold drop-shadow-lg sm:text-3xl`}
-        >
-          {name}
-        </h2>
-        <p className="mt-2 text-sm text-violet-200 drop-shadow">{statusText}</p>
-        {!isIncoming && (
-          <p
-            className="mt-1 truncate font-mono text-[10px] text-zinc-400"
-            title={activeCall.callId}
-          >
-            Call ID: {activeCall.callId}
-          </p>
-        )}
-        {isIncoming && <p className="mt-1 text-xs text-violet-200">Tap Answer to connect</p>}
-      </div>
+      {/* Avatar, name, status, live timer (hidden in connected video call to keep remote video clear) */}
+      {!(isConnected && activeCall.callType === 'video') && (
+        <div className="relative z-10 flex w-full flex-col items-center text-center">
+          {!showRemoteVideo && (
+            <div
+              className={`rounded-full ${isIncoming || callStatus === 'calling' ? 'animate-pulse-ring' : ''}`}
+            >
+              <Avatar size="xl" profile={peer} className="scale-125" />
+            </div>
+          )}
+          <h2 className="mt-8 text-2xl font-bold drop-shadow-lg sm:text-3xl">{name}</h2>
+          <p className="mt-2 text-sm text-violet-200 drop-shadow">{statusText}</p>
+          {!isIncoming && (
+            <p className="mt-1 truncate font-mono text-[10px] text-zinc-400" title={activeCall.callId}>
+              Call ID: {activeCall.callId}
+            </p>
+          )}
+          {isIncoming && <p className="mt-1 text-xs text-violet-200">Tap Answer to connect</p>}
+        </div>
+      )}
+      {isConnected && activeCall.callType === 'video' && <div className="flex-1" />}
 
       {/* Autoplay-policy fallback (only if .play() was rejected) */}
       {audioBlocked && isConnected && (
@@ -316,7 +328,6 @@ export function CallOverlay() {
             </button>
             <button
               onClick={() => {
-                // User gesture: unlock audio and start playback before async accept work
                 unlockAudio()
                 void playRemoteMedia()
                 void acceptCall()
@@ -329,38 +340,55 @@ export function CallOverlay() {
           </>
         ) : (
           <>
-            <button
-              onClick={toggleSpeaker}
-              title={
-                activeCall.speakerOn
-                  ? isMobile
-                    ? 'Loudspeaker on (tap for earpiece)'
-                    : 'Speaker on'
-                  : isMobile
-                    ? 'Earpiece (tap for loudspeaker)'
-                    : 'Speaker off'
-              }
-              aria-label={
-                activeCall.speakerOn
-                  ? isMobile
-                    ? 'Loudspeaker on (tap for earpiece)'
-                    : 'Speaker on'
-                  : isMobile
-                    ? 'Earpiece (tap for loudspeaker)'
-                    : 'Speaker off'
-              }
-              className={`flex h-14 w-14 items-center justify-center rounded-full border transition ${
-                activeCall.speakerOn
-                  ? 'border-violet-400/60 bg-violet-500/35 text-white shadow-[0_0_0_1px_rgba(167,139,250,0.25)]'
-                  : 'border-white/10 bg-white/5 text-white/55 hover:bg-white/10'
-              }`}
-            >
-              {activeCall.speakerOn ? (
-                <Volume2 className="h-5 w-5" />
-              ) : (
-                <VolumeX className="h-5 w-5" />
+            <div className="relative">
+              <button
+                onClick={() => {
+                  void refreshAudioOutputs()
+                  setShowAudioMenu((v) => !v)
+                }}
+                title="Audio output"
+                aria-label="Audio output"
+                className={`flex h-14 w-14 items-center justify-center rounded-full border transition ${
+                  audioOutputMode !== 'earpiece'
+                    ? 'border-violet-400/60 bg-violet-500/35 text-white shadow-[0_0_0_1px_rgba(167,139,250,0.25)]'
+                    : 'border-white/10 bg-white/5 text-white/70 hover:bg-white/10'
+                }`}
+              >
+                {audioOutputMode === 'bluetooth' ? (
+                  <Bluetooth className="h-5 w-5" />
+                ) : audioOutputMode === 'speaker' ? (
+                  <Volume2 className="h-5 w-5" />
+                ) : (
+                  <Volume1 className="h-5 w-5" />
+                )}
+              </button>
+
+              {showAudioMenu && (
+                <div className="absolute bottom-16 left-1/2 z-30 w-52 -translate-x-1/2 rounded-2xl border border-purple-500/40 bg-[#18181B] p-2 shadow-2xl">
+                  <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">Audio output</p>
+                  <AudioMenuOption
+                    label="Ear Speaker"
+                    selected={audioOutputMode === 'earpiece'}
+                    onClick={() => { setAudioOutputMode('earpiece'); setShowAudioMenu(false) }}
+                    icon={<Volume1 className="h-4 w-4" />}
+                  />
+                  <AudioMenuOption
+                    label="Loud Speaker"
+                    selected={audioOutputMode === 'speaker'}
+                    onClick={() => { setAudioOutputMode('speaker'); setShowAudioMenu(false) }}
+                    icon={<Speaker className="h-4 w-4" />}
+                  />
+                  {isBluetoothConnected && (
+                    <AudioMenuOption
+                      label="Bluetooth"
+                      selected={audioOutputMode === 'bluetooth'}
+                      onClick={() => { setAudioOutputMode('bluetooth'); setShowAudioMenu(false) }}
+                      icon={<Bluetooth className="h-4 w-4" />}
+                    />
+                  )}
+                </div>
               )}
-            </button>
+            </div>
 
             {isConnected && (
               <>
@@ -467,3 +495,41 @@ function CallControl({
     </button>
   )
 }
+
+
+
+
+
+
+
+
+
+function AudioMenuOption({
+  label,
+  selected,
+  onClick,
+  icon,
+}: {
+  label: string
+  selected: boolean
+  onClick: () => void
+  icon: React.ReactNode
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition ${
+        selected
+          ? 'bg-violet-600/40 text-white ring-1 ring-violet-400/60'
+          : 'text-zinc-300 hover:bg-white/10'
+      }`}
+    >
+      <span className={selected ? 'text-violet-300' : 'text-zinc-400'}>{icon}</span>
+      <span className="flex-1">{label}</span>
+      {selected && <Check className="h-4 w-4 text-violet-300" />}
+    </button>
+  )
+}
+
+
+

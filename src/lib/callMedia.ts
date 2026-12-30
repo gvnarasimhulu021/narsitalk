@@ -5,6 +5,8 @@
  */
 import { unlockAudio } from './callAudio'
 
+export type AudioOutputMode = 'earpiece' | 'speaker' | 'bluetooth'
+
 export const remoteAudioEl: { current: HTMLAudioElement | null } = { current: null }
 export const remoteVideoEl: { current: HTMLVideoElement | null } = { current: null }
 
@@ -14,12 +16,16 @@ export function isMobileDevice(): boolean {
 }
 
 /**
- * Laptop: default speaker ON (normal output).
- * Mobile: voice calls default to earpiece (speaker OFF), video calls to loudspeaker ON.
+ * Laptop: default speaker. Mobile: voice calls default to earpiece, video calls to loudspeaker.
  */
+export function defaultAudioOutputMode(callType: 'audio' | 'video'): AudioOutputMode {
+  if (callType === 'video') return 'speaker'
+  return isMobileDevice() ? 'earpiece' : 'speaker'
+}
+
+/** Back-compat helper used by older call-state code. */
 export function defaultSpeakerOn(callType: 'audio' | 'video'): boolean {
-  if (callType === 'video') return true
-  return !isMobileDevice()
+  return defaultAudioOutputMode(callType) === 'speaker'
 }
 
 /** Plays remote audio/video. Returns false if the browser blocked autoplay. */
@@ -28,7 +34,7 @@ export async function playRemoteMedia(): Promise<boolean> {
   const audio = remoteAudioEl.current
   if (audio?.srcObject) {
     audio.muted = false
-    // Never set volume to 0. Leave routing/level to applySpeakerOutput.
+    // Never force volume to 0. Leave routing/level to applyAudioOutput.
     if (!Number.isFinite(audio.volume) || audio.volume <= 0) audio.volume = 1
     try {
       await audio.play()
@@ -54,47 +60,66 @@ export async function enableRemoteAudio(): Promise<boolean> {
   return playRemoteMedia()
 }
 
+function pickOutput(
+  outputs: MediaDeviceInfo[],
+  patterns: RegExp[],
+): MediaDeviceInfo | undefined {
+  return outputs.find((d) => patterns.some((re) => re.test(d.label)))
+}
+
+export async function detectBluetoothAudioOutput(): Promise<string | null> {
+  if (!navigator.mediaDevices?.enumerateDevices) return null
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    const outputs = devices.filter((d) => d.kind === 'audiooutput')
+    const bt = pickOutput(outputs, [/bluetooth|buds|airpods|wireless|headset|earphone|hands-?free/i])
+    return bt?.deviceId || null
+  } catch {
+    return null
+  }
+}
+
 /**
- * Earpiece vs loudspeaker routing for the remote <audio> element.
+ * Routes remote <audio> to earpiece / loudspeaker / bluetooth.
  * NEVER mutes remote audio and NEVER sets volume to 0.
  */
-export async function applySpeakerOutput(speakerOn: boolean) {
+export async function applyAudioOutput(mode: AudioOutputMode, bluetoothDeviceId?: string | null) {
   const audio = remoteAudioEl.current
   const video = remoteVideoEl.current
   if (video) video.muted = false
   if (audio) {
     audio.muted = false
-    // Soft level for mobile earpiece default; full level for loudspeaker.
-    audio.volume = speakerOn ? 1.0 : 0.4
+    audio.volume = mode === 'earpiece' ? 0.4 : 1.0
   }
 
-  const sinkEl = audio as
-    | (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> })
-    | null
+  const sinkEl = audio as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null
   if (!sinkEl?.setSinkId || !navigator.mediaDevices?.enumerateDevices) return
   try {
     const devices = await navigator.mediaDevices.enumerateDevices()
     const outputs = devices.filter((d) => d.kind === 'audiooutput')
 
-    if (speakerOn) {
-      const speaker = outputs.find((d) => /speaker/i.test(d.label))
+    if (mode === 'bluetooth' && bluetoothDeviceId) {
+      await sinkEl.setSinkId(bluetoothDeviceId)
+      sinkEl.volume = 1.0
+    } else if (mode === 'speaker' || mode === 'bluetooth') {
+      const speaker = pickOutput(outputs, [/speaker/i])
       await sinkEl.setSinkId(speaker?.deviceId || 'default')
-      if (sinkEl) sinkEl.volume = 1.0
+      sinkEl.volume = 1.0
     } else {
-      const earpiece = outputs.find((d) => /earpiece|handset|receiver|phone/i.test(d.label))
+      const earpiece = pickOutput(outputs, [/earpiece|handset|receiver|phone/i])
       if (earpiece) {
         await sinkEl.setSinkId(earpiece.deviceId)
       }
-      // Keep soft audible volume even when browser can't switch to a physical earpiece.
+      // Soft audible fallback when browser can't switch to physical earpiece.
       sinkEl.volume = 0.4
     }
   } catch {
     // setSinkId unsupported/denied (Safari/iOS etc.) — volume fallback above still applies
   }
 
-  // Ensure remote audio remains audible after sink changes
+  // Ensure remote audio remains audible after sink changes.
   if (audio) {
     audio.muted = false
-    audio.volume = speakerOn ? 1.0 : 0.4
+    audio.volume = mode === 'earpiece' ? 0.4 : 1.0
   }
 }
