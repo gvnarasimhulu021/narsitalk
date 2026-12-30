@@ -1,11 +1,15 @@
-﻿import { useEffect, useMemo, useRef, useState } from 'react'
+﻿import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ChevronDown,
   ChevronRight,
   Clock,
+  FileText,
+  Image as ImageIcon,
   Loader2,
   Lock,
+  MapPin,
   MessageCircle,
+  Mic,
   Moon,
   Phone,
   Plus,
@@ -15,6 +19,7 @@ import {
   StickyNote,
   Sun,
   UserPlus,
+  Video as VideoIcon,
   X,
 } from 'lucide-react'
 import type { Profile } from '../../lib/types'
@@ -66,13 +71,19 @@ export function ChatList({ activeId, onSelect, onGoStarred, onGoAdmin }: ChatLis
   const [pinOpen, setPinOpen] = useState(false)
   const [folderExpanded, setFolderExpanded] = useState(false)
   const inlineSearchRef = useRef<HTMLInputElement | null>(null)
+  const newChatOpenRef = useRef(false)
+  newChatOpenRef.current = newChatOpen
 
-  const closeNewChat = () => {
+  const closeNewChat = useCallback(() => {
+    newChatOpenRef.current = false
     setNewChatOpen(false)
     setDirectInput('')
     setContacts([])
     setInlineError('')
-  }
+    if (window.history.state?.narsitalkSearchOpen) {
+      window.history.back()
+    }
+  }, [])
 
   const toggleNewChat = () => {
     if (newChatOpen) {
@@ -81,7 +92,16 @@ export function ChatList({ activeId, onSelect, onGoStarred, onGoAdmin }: ChatLis
     }
     setBottomTab('chats')
     setNewChatOpen(true)
+    window.history.pushState({ narsitalkSearchOpen: true }, '')
   }
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (newChatOpenRef.current) closeNewChat()
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [closeNewChat])
 
   useEffect(() => {
     if (!newChatOpen) return
@@ -554,28 +574,49 @@ function ChatRow({
 }) {
   const { lastMessage, other, unreadCount, conversation, member } = summary
   const isNote = isPersonalNote(summary)
-  const preview = lastMessage
-    ? lastMessage.is_deleted
-      ? 'This message was deleted'
-      : lastMessage.is_view_once
-        ? lastMessage.viewed_at
-          ? 'Opened a view-once photo'
-          : 'ðŸ”’ Photo'
-        : lastMessage.media_type === 'image'
-          ? `ðŸ“· ${lastMessage.body || 'Photo'}`
-          : lastMessage.media_type === 'video'
-            ? 'ðŸŽ¬ Video'
-            : lastMessage.media_type === 'document'
-              ? `ðŸ“„ ${lastMessage.body || 'Document'}`
-              : lastMessage.media_type === 'audio'
-                ? 'ðŸŽ¤ Voice note'
-                : lastMessage.media_type === 'location'
-                  ? 'ðŸ“ Live location'
-                  : `${!isNote && lastMessage.sender_id === member.user_id ? 'You: ' : ''}${lastMessage.body}`
-    : isNote
-      ? 'Only you can see this'
-      : 'No messages yet'
-
+  const preview: ReactNode = !lastMessage ? (
+    <span className="truncate">{isNote ? 'Only you can see this' : 'No messages yet'}</span>
+  ) : lastMessage.is_deleted ? (
+    <span className="truncate">This message was deleted</span>
+  ) : lastMessage.is_view_once ? (
+    <span className="flex min-w-0 items-center gap-1">
+      <Lock className="h-3 w-3 shrink-0 text-violet-400" />
+      <span className="truncate">
+        {lastMessage.viewed_at ? 'Opened a view-once photo' : 'View-once photo'}
+      </span>
+    </span>
+  ) : lastMessage.media_type === 'image' ? (
+    <span className="flex min-w-0 items-center gap-1">
+      <ImageIcon className="h-3 w-3 shrink-0 text-violet-400" />
+      <span className="truncate">{lastMessage.body || 'Photo'}</span>
+    </span>
+  ) : lastMessage.media_type === 'video' ? (
+    <span className="flex min-w-0 items-center gap-1">
+      <VideoIcon className="h-3 w-3 shrink-0 text-violet-400" />
+      <span className="truncate">Video</span>
+    </span>
+  ) : lastMessage.media_type === 'document' ? (
+    <span className="flex min-w-0 items-center gap-1">
+      <FileText className="h-3 w-3 shrink-0 text-violet-400" />
+      <span className="truncate">{lastMessage.body || 'Document'}</span>
+    </span>
+  ) : lastMessage.media_type === 'audio' ? (
+    <span className="flex min-w-0 items-center gap-1">
+      <Mic className="h-3 w-3 shrink-0 text-violet-400" />
+      <span className="truncate">Voice note</span>
+    </span>
+  ) : lastMessage.media_type === 'location' ? (
+    <span className="flex min-w-0 items-center gap-1">
+      <MapPin className="h-3 w-3 shrink-0 text-violet-400" />
+      <span className="truncate">Live location</span>
+    </span>
+  ) : (
+    <span className="truncate">
+      {!isNote && lastMessage.sender_id === member.user_id
+        ? `You: ${lastMessage.body}`
+        : lastMessage.body}
+    </span>
+  )
   return (
     <button
       onClick={onClick}
@@ -608,7 +649,7 @@ function ChatRow({
           </span>
         </div>
         <div className="mt-0.5 flex items-center justify-between gap-2">
-          <span className={cn('truncate text-xs', unreadCount ? 'font-medium text-main' : 'text-muted')}>
+          <span className={cn('flex min-w-0 items-center text-xs', unreadCount ? 'font-medium text-main' : 'text-muted')}>
             {preview}
           </span>
           <div className="flex shrink-0 items-center gap-1">

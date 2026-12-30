@@ -73,6 +73,9 @@ interface CallValue {
   switchToVideo: () => Promise<void>
   switchCamera: () => Promise<void>
   switchCallType: () => Promise<void>
+  videoUpgradeRequest: { userId: string; name: string } | null
+  acceptVideoUpgrade: () => Promise<void>
+  declineVideoUpgrade: () => void
   unseenMissedCount: number
   markMissedCallsSeen: () => void
   remoteProfileName: string | null
@@ -158,6 +161,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [remoteProfileName, setRemoteProfileName] = useState<string | null>(null)
   const [missedCalls, setMissedCalls] = useState<CallRecord[]>([])
   const [bluetoothDeviceId, setBluetoothDeviceId] = useState<string | null>(null)
+  const [videoUpgradeRequest, setVideoUpgradeRequest] = useState<{
+    userId: string
+    name: string
+  } | null>(null)
+  const videoUpgradeRef = useRef<{ userId: string; name: string } | null>(null)
+  videoUpgradeRef.current = videoUpgradeRequest
   const [seenMissedIds, setSeenMissedIds] = useState<Set<string>>(() => {
     try {
       return new Set(
@@ -337,6 +346,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     stopMedia()
     updateCall(null)
     setRemoteProfileName(null)
+    setVideoUpgradeRequest(null)
+    videoUpgradeRef.current = null
     syncCallIdToUrl(null)
   }, [stopMedia, updateCall])
 
@@ -616,6 +627,32 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return
       }
 
+      // Check the recipient's active calls before starting: if they are already in
+      // calling / ringing / ongoing, don't disrupt them or create a new call.
+      const { data: busyRows } = await supabase
+        .from('calls')
+        .select('id')
+        .or(`caller_id.eq.${remoteUserId},receiver_id.eq.${remoteUserId}`)
+        .in('status', ['calling', 'ringing', 'ongoing'])
+        .limit(1)
+      if (busyRows && busyRows.length > 0) {
+        const other = summariesRef.current.find((s) => s.other?.id === remoteUserId)?.other
+        const recipientName = other?.display_name || other?.email?.split('@')[0] || 'This user'
+        void signal(remoteUserId, {
+          type: 'call_busy',
+          callId: crypto.randomUUID(),
+          callType,
+          conversationId: convId,
+          callerName: myNameRef.current,
+          reason: 'waiting',
+        })
+        notify(
+          `${recipientName} is already in another call. Please wait or try again later.`,
+          'error',
+        )
+        return
+      }
+
       const callId = crypto.randomUUID()
       const logType = toLogType(callType)
 
@@ -661,7 +698,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         cleanup()
         return
       }
-      // User hung up before the row was created â€” remove the orphaned calling row
+      // User hung up before the row was created — remove the orphaned calling row
       if (readCall()?.callId !== callId) {
         void supabase.from('calls').delete().eq('id', callId)
         return
@@ -829,37 +866,61 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [updateCall])
 
 
-  /** Upgrade an answered audio call to video and tell the receiver to enable video. */
+  /** Ensures the active local stream has an enabled video track for a video upgrade. */
+  const ensureVideoTrack = useCallback(async () => {
+    const current = callRef.current
+    if (!current) return null
+    let local = localRef.current
+    if (!local) {
+      local = await buildLocalMedia('video', current.facingMode)
+    }
+    let videoTrack = local.getVideoTracks()[0]
+    if (!videoTrack) {
+      const videoStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: current.facingMode,
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+      })
+      videoTrack = videoStream.getVideoTracks()[0]
+      if (!videoTrack) return null
+      local.addTrack(videoTrack)
+    }
+    videoTrack.enabled = true
+    setLocalStream(new MediaStream(local.getTracks()))
+    return local
+  }, [buildLocalMedia])
+
+  /** Ask the other person before turning on either camera in a connected voice call. */
   const switchToVideo = useCallback(async () => {
     const current = callRef.current
-    if (!current) return
+    if (!current || current.status !== 'active' || current.callType !== 'audio') return
+    await signal(current.remoteUserId, {
+      type: 'video_upgrade_request',
+      callId: current.callId,
+      callType: 'audio',
+      conversationId: current.conversationId,
+      callerName: myNameRef.current,
+    })
+    notify('Waiting for the other person to accept video...', 'info')
+  }, [signal, notify])
+
+  /** Called by the requester once the other person accepts the video upgrade. */
+  const completeVideoUpgradeAsRequester = useCallback(async () => {
+    const current = callRef.current
+    if (!current || current.status !== 'active') return
     try {
-      const stream = await ensureLocalMedia({ ...current, callType: 'video' })
-      if (!stream) return
-      let videoTrack = stream.getVideoTracks()[0]
-      if (!videoTrack) {
-        const videoStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: current.facingMode },
-        })
-        videoTrack = videoStream.getVideoTracks()[0]
-        stream.addTrack(videoTrack)
-      } else {
-        videoTrack.enabled = true
-      }
+      const stream = await ensureVideoTrack()
       const pc = await createPeer(current.remoteUserId, current.callId, 'video')
-      if (!pc.getSenders().some((s) => s.track === videoTrack)) {
-        pc.addTrack(videoTrack, stream)
-      }
-      setLocalStream(new MediaStream(stream.getTracks()))
-      // Video calls should use loudspeaker by default.
-      updateCall({ callType: 'video', cameraOn: true, speakerOn: true })
-      void applyAudioOutput('speaker', bluetoothDeviceIdRef.current)
-      await signal(current.remoteUserId, {
-        type: 'switch_to_video',
-        callId: current.callId,
+      if (stream) attachLocalTracks(pc, stream)
+      updateCall({
         callType: 'video',
-        conversationId: current.conversationId,
+        cameraOn: true,
+        audioOutputMode: 'speaker',
+        speakerOn: true,
       })
+      void applyAudioOutput('speaker', bluetoothDeviceIdRef.current)
       const offer = await pc.createOffer()
       await pc.setLocalDescription(offer)
       await signal(current.remoteUserId, {
@@ -869,11 +930,58 @@ export function CallProvider({ children }: { children: ReactNode }) {
         conversationId: current.conversationId,
         sdp: pc.localDescription?.toJSON() || offer,
       })
+      notify('Switched to video call', 'info')
     } catch (err) {
-      console.error('switchToVideo', err)
+      console.error('completeVideoUpgradeAsRequester', err)
       notify('Camera unavailable', 'error')
     }
-  }, [ensureLocalMedia, createPeer, updateCall, signal, notify])
+  }, [ensureVideoTrack, createPeer, attachLocalTracks, updateCall, signal, notify])
+
+  /** Receiver accepts the video upgrade prompt: enable local camera and notify requester. */
+  const acceptVideoUpgrade = useCallback(async () => {
+    const request = videoUpgradeRef.current
+    const current = callRef.current
+    if (!request || !current || current.status !== 'active' || current.callType !== 'audio') return
+    setVideoUpgradeRequest(null)
+    videoUpgradeRef.current = null
+    await signal(request.userId, {
+      type: 'video_upgrade_accepted',
+      callId: current.callId,
+      callType: 'video',
+      conversationId: current.conversationId,
+    })
+    try {
+      const stream = await ensureVideoTrack()
+      const pc = await createPeer(current.remoteUserId, current.callId, 'video')
+      if (stream) attachLocalTracks(pc, stream)
+      updateCall({
+        callType: 'video',
+        cameraOn: true,
+        audioOutputMode: 'speaker',
+        speakerOn: true,
+      })
+      void applyAudioOutput('speaker', bluetoothDeviceIdRef.current)
+      notify('Switched to video call', 'info')
+    } catch (err) {
+      console.error('acceptVideoUpgrade', err)
+      notify('Camera unavailable', 'error')
+    }
+  }, [signal, ensureVideoTrack, createPeer, attachLocalTracks, updateCall, notify])
+
+  /** Receiver declines the video upgrade prompt: stay in the voice call. */
+  const declineVideoUpgrade = useCallback(() => {
+    const request = videoUpgradeRef.current
+    const current = callRef.current
+    if (!request || !current) return
+    setVideoUpgradeRequest(null)
+    videoUpgradeRef.current = null
+    void signal(request.userId, {
+      type: 'video_upgrade_declined',
+      callId: current.callId,
+      callType: 'audio',
+      conversationId: current.conversationId,
+    })
+  }, [signal])
 
   const toggleCamera = useCallback(async () => {
     const video = localRef.current?.getVideoTracks()[0]
@@ -992,14 +1100,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
         const current = callRef.current
         if (current && current.callId === sig.callId) return
         if (current) {
+          // Busy with an ongoing call: tell the new caller without disrupting this call.
           void signal(sig.from, {
-            type: 'call_rejected',
+            type: 'call_busy',
             callId: sig.callId,
             callType: sig.callType,
+            conversationId: sig.conversationId,
+            callerName: myNameRef.current,
             reason: 'busy',
-            status: 'rejected',
           })
-          void updateCallRecord(sig.callId, 'rejected', { ended: true })
+          notify(`${sig.callerName || 'Someone'} is calling (waiting)`, 'info')
           return
         }
         if (sig.callerName) setRemoteProfileName(sig.callerName)
@@ -1065,11 +1175,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
         if (current) {
           void signal(sig.from, {
-            type: 'call_rejected',
+            type: 'call_busy',
             callId: sig.callId,
             callType: sig.callType,
+            conversationId: sig.conversationId,
+            callerName: myNameRef.current,
             reason: 'busy',
-            status: 'rejected',
           })
           return
         }
@@ -1221,6 +1332,49 @@ export function CallProvider({ children }: { children: ReactNode }) {
           }
         })()
       })
+      .on('broadcast', { event: 'video_upgrade_request' }, ({ payload }) => {
+        const sig = payload as CallSignal
+        const current = callRef.current
+        if (!current || current.remoteUserId !== sig?.from || current.callId !== sig?.callId) return
+        if (current.status !== 'active' || current.callType !== 'audio') return
+        videoUpgradeRef.current = {
+          userId: sig.from,
+          name: sig.callerName || remoteProfileNameRef.current || 'Caller',
+        }
+        setVideoUpgradeRequest(videoUpgradeRef.current)
+      })
+      .on('broadcast', { event: 'video_upgrade_accepted' }, ({ payload }) => {
+        const sig = payload as CallSignal
+        const current = callRef.current
+        if (!current || current.remoteUserId !== sig?.from || current.callId !== sig?.callId) return
+        if (current.status !== 'active' || current.callType !== 'audio') return
+        void completeVideoUpgradeAsRequester()
+      })
+      .on('broadcast', { event: 'video_upgrade_declined' }, ({ payload }) => {
+        const sig = payload as CallSignal
+        const current = callRef.current
+        if (!current || current.remoteUserId !== sig?.from || current.callId !== sig?.callId) return
+        if (current.status !== 'active' || current.callType !== 'audio') return
+        notify('Video call declined — staying in voice call', 'info')
+      })
+      .on('broadcast', { event: 'call_busy' }, ({ payload }) => {
+        const sig = payload as CallSignal
+        const current = callRef.current
+        if (sig.reason === 'waiting') {
+          // Recipient was busy with another call; show a subtle call-waiting toast
+          // without touching the ongoing call.
+          if (current) notify(`${sig.callerName || 'Someone'} is calling (waiting)`, 'info')
+          return
+        }
+        if (current?.callId === sig.callId && current.direction === 'outgoing') {
+          void updateCallRecord(sig.callId, 'rejected', { ended: true })
+          cleanup()
+          notify(
+            `${sig.callerName || remoteProfileNameRef.current || 'User'} is already in another call. Please wait or try again later.`,
+            'error',
+          )
+        }
+      })
       .subscribe()
 
     return () => {
@@ -1241,6 +1395,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     attachLocalTracks,
     resolveConversationId,
     handleCallAnswered,
+    completeVideoUpgradeAsRequester,
     alertMissedCall,
     notify,
   ])
@@ -1261,14 +1416,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
       ) {
         if (current) {
           incomingDbHandled.current.add(rec.id)
-          void updateCallRecord(rec.id, 'rejected', { ended: true })
           void signal(rec.caller_id, {
-            type: 'call_rejected',
+            type: 'call_busy',
             callId: rec.id,
             callType: fromLogType(rec.call_type),
+            conversationId: rec.conversation_id,
+            callerName: myNameRef.current,
             reason: 'busy',
-            status: 'rejected',
           })
+          const caller = await getProfile(rec.caller_id)
+          notify(
+            `${caller?.display_name || caller?.email?.split('@')[0] || 'Someone'} is calling (waiting)`,
+            'info',
+          )
           return
         }
         incomingDbHandled.current.add(rec.id)
@@ -1460,6 +1620,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
     switchToVideo,
     switchCamera,
     switchCallType,
+    videoUpgradeRequest,
+    acceptVideoUpgrade,
+    declineVideoUpgrade,
     unseenMissedCount,
     markMissedCallsSeen,
   }

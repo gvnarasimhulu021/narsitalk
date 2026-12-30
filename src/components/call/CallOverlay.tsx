@@ -64,6 +64,9 @@ export function CallOverlay() {
     toggleCamera,
     switchToVideo,
     switchCamera,
+    videoUpgradeRequest,
+    acceptVideoUpgrade,
+    declineVideoUpgrade,
   } = useCall()
   const { profilesById } = useApp()
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null)
@@ -318,10 +321,40 @@ export function CallOverlay() {
         </button>
       )}
 
-      {/* Bottom control bar */}
-      <div className="relative z-10 flex w-full max-w-xl flex-wrap items-center justify-center gap-3 safe-bottom sm:gap-4">
+      {/* Inline prompt when the other person asks to upgrade a voice call to video */}
+      {videoUpgradeRequest && isConnected && (
+        <div className="absolute inset-x-0 bottom-44 z-30 flex justify-center px-4">
+          <div className="w-full max-w-sm rounded-2xl border border-purple-500/40 bg-[#18181B]/95 p-4 text-center shadow-2xl backdrop-blur">
+            <p className="text-sm font-semibold text-white">
+              {videoUpgradeRequest.name} wants to switch to a video call
+            </p>
+            <div className="mt-3 flex items-center justify-center gap-3">
+              <button
+                onClick={declineVideoUpgrade}
+                className="flex-1 rounded-full border border-white/15 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-white/20"
+                aria-label="Decline video call"
+              >
+                Decline
+              </button>
+              <button
+                onClick={() => {
+                  unlockAudio()
+                  void acceptVideoUpgrade()
+                }}
+                className="flex-1 rounded-full bg-[#7C3AED] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#8B5CF6]"
+                aria-label="Accept video call"
+              >
+                Accept
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom controls: one horizontal row of circular buttons, red End Call below */}
+      <div className="relative z-10 flex w-full max-w-xl flex-col items-center gap-4 safe-bottom">
         {isIncoming ? (
-          <>
+          <div className="flex items-center justify-center gap-4">
             <button
               onClick={rejectCall}
               className="flex h-16 min-w-[140px] items-center justify-center gap-2 rounded-full bg-red-600 px-7 text-base font-semibold text-white shadow-xl transition hover:bg-red-500 active:scale-95"
@@ -340,114 +373,109 @@ export function CallOverlay() {
             >
               <Phone className="h-6 w-6" /> Answer
             </button>
-          </>
+          </div>
         ) : (
           <>
-            <div className="relative">
-              <button
-                onClick={() => {
-                  void refreshAudioOutputs()
-                  setShowAudioMenu((v) => !v)
-                }}
-                title="Audio output"
-                aria-label="Audio output"
-                className={`flex h-14 w-14 items-center justify-center rounded-full border transition ${
-                  audioOutputMode !== 'earpiece'
-                    ? 'border-violet-400/60 bg-violet-500/35 text-white shadow-[0_0_0_1px_rgba(167,139,250,0.25)]'
-                    : 'border-white/10 bg-white/5 text-white/70 hover:bg-white/10'
-                }`}
-              >
-                {audioOutputMode === 'bluetooth' ? (
-                  <Bluetooth className="h-5 w-5" />
-                ) : audioOutputMode === 'speaker' ? (
-                  <Volume2 className="h-5 w-5" />
-                ) : (
-                  <Volume1 className="h-5 w-5" />
-                )}
-              </button>
-
-              {showAudioMenu && (
-                <div className="absolute bottom-16 left-1/2 z-30 w-52 -translate-x-1/2 rounded-2xl border border-purple-500/40 bg-[#18181B] p-2 shadow-2xl">
-                  <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">Audio output</p>
-                  <AudioMenuOption
-                    label="Ear Speaker"
-                    selected={audioOutputMode === 'earpiece'}
-                    onClick={() => { setAudioOutputMode('earpiece'); setShowAudioMenu(false) }}
-                    icon={<Volume1 className="h-4 w-4" />}
-                  />
-                  <AudioMenuOption
-                    label="Loud Speaker"
-                    selected={audioOutputMode === 'speaker'}
-                    onClick={() => { setAudioOutputMode('speaker'); setShowAudioMenu(false) }}
-                    icon={<Speaker className="h-4 w-4" />}
-                  />
-                  {isBluetoothConnected && (
-                    <AudioMenuOption
-                      label="Bluetooth"
-                      selected={audioOutputMode === 'bluetooth'}
-                      onClick={() => { setAudioOutputMode('bluetooth'); setShowAudioMenu(false) }}
-                      icon={<Bluetooth className="h-4 w-4" />}
-                    />
+            <div className="flex flex-nowrap items-center justify-center gap-3 sm:gap-4">
+              <div className="relative shrink-0">
+                <button
+                  onClick={() => {
+                    void refreshAudioOutputs()
+                    setShowAudioMenu((v) => !v)
+                  }}
+                  title="Audio output"
+                  aria-label="Audio output"
+                  className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-full border transition ${
+                    audioOutputMode !== 'earpiece'
+                      ? 'border-violet-400/60 bg-violet-500/35 text-white shadow-[0_0_0_1px_rgba(167,139,250,0.25)]'
+                      : 'border-white/10 bg-white/5 text-white/70 hover:bg-white/10'
+                  }`}
+                >
+                  {audioOutputMode === 'bluetooth' ? (
+                    <Bluetooth className="h-5 w-5" />
+                  ) : audioOutputMode === 'speaker' ? (
+                    <Volume2 className="h-5 w-5" />
+                  ) : (
+                    <Volume1 className="h-5 w-5" />
                   )}
-                </div>
+                </button>
+
+                {showAudioMenu && (
+                  <div className="absolute bottom-16 left-1/2 z-30 w-52 -translate-x-1/2 rounded-2xl border border-purple-500/40 bg-[#18181B] p-2 shadow-2xl">
+                    <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">Audio output</p>
+                    <AudioMenuOption
+                      label="Ear Speaker"
+                      selected={audioOutputMode === 'earpiece'}
+                      onClick={() => { setAudioOutputMode('earpiece'); setShowAudioMenu(false) }}
+                      icon={<Volume1 className="h-4 w-4" />}
+                    />
+                    <AudioMenuOption
+                      label="Loud Speaker"
+                      selected={audioOutputMode === 'speaker'}
+                      onClick={() => { setAudioOutputMode('speaker'); setShowAudioMenu(false) }}
+                      icon={<Speaker className="h-4 w-4" />}
+                    />
+                    {isBluetoothConnected && (
+                      <AudioMenuOption
+                        label="Bluetooth"
+                        selected={audioOutputMode === 'bluetooth'}
+                        onClick={() => { setAudioOutputMode('bluetooth'); setShowAudioMenu(false) }}
+                        icon={<Bluetooth className="h-4 w-4" />}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {isConnected && (
+                <>
+                  <CallControl
+                    label={activeCall.muted ? 'Unmute mic' : 'Mute mic'}
+                    active={activeCall.muted}
+                    onClick={toggleMute}
+                  >
+                    {activeCall.muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                  </CallControl>
+
+                  {activeCall.callType === 'audio' ? (
+                    <CallControl label="Switch to Video" onClick={() => void switchToVideo()}>
+                      <Video className="h-5 w-5" />
+                    </CallControl>
+                  ) : (
+                    <>
+                      <CallControl
+                        label={activeCall.cameraOn ? 'Camera off' : 'Camera on'}
+                        active={!activeCall.cameraOn}
+                        onClick={() => void toggleCamera()}
+                      >
+                        {activeCall.cameraOn ? (
+                          <Video className="h-5 w-5" />
+                        ) : (
+                          <VideoOff className="h-5 w-5" />
+                        )}
+                      </CallControl>
+                      <CallControl label="Flip Camera" onClick={() => void switchCamera()}>
+                        <RefreshCcw className="h-5 w-5" />
+                      </CallControl>
+                    </>
+                  )}
+                </>
               )}
             </div>
 
-            {isConnected && (
-              <>
-                <CallControl
-                  label={activeCall.muted ? 'Unmute mic' : 'Mute mic'}
-                  active={activeCall.muted}
-                  onClick={toggleMute}
-                >
-                  {activeCall.muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-                </CallControl>
-
-                {activeCall.callType === 'audio' ? (
-                  <button
-                    onClick={() => void switchToVideo()}
-                    className="flex h-14 items-center gap-2 rounded-full border border-white/15 bg-white/10 px-5 text-sm font-medium text-white transition hover:bg-white/20"
-                    aria-label="Switch to Video"
-                  >
-                    <Video className="h-5 w-5" /> Switch to Video
-                  </button>
-                ) : (
-                  <>
-                    <CallControl
-                      label={activeCall.cameraOn ? 'Camera off' : 'Camera on'}
-                      active={!activeCall.cameraOn}
-                      onClick={() => void toggleCamera()}
-                    >
-                      {activeCall.cameraOn ? (
-                        <Video className="h-5 w-5" />
-                      ) : (
-                        <VideoOff className="h-5 w-5" />
-                      )}
-                    </CallControl>
-                    <button
-                      onClick={() => void switchCamera()}
-                      className="flex h-14 items-center gap-2 rounded-full border border-white/15 bg-white/10 px-4 text-sm font-medium text-white transition hover:bg-white/20"
-                      aria-label="Flip Camera"
-                      title="Flip Camera"
-                    >
-                      <RefreshCcw className="h-5 w-5" /> Flip Camera
-                    </button>
-                  </>
-                )}
-              </>
-            )}
-
-            <button
-              onClick={() => {
-                unlockAudio()
-                void playRemoteMedia()
-                endCall()
-              }}
-              className="flex h-16 min-w-[150px] items-center justify-center gap-2 rounded-full bg-red-600 px-7 text-base font-semibold text-white shadow-xl transition hover:bg-red-500 active:scale-95"
-              aria-label={isConnected ? 'End Call' : 'Hang Up'}
-            >
-              <PhoneOff className="h-6 w-6" /> {isConnected ? 'End Call' : 'Hang Up'}
-            </button>
+            <div className="flex w-full justify-center">
+              <button
+                onClick={() => {
+                  unlockAudio()
+                  void playRemoteMedia()
+                  endCall()
+                }}
+                className="flex h-16 min-w-[150px] items-center justify-center gap-2 rounded-full bg-red-600 px-7 text-base font-semibold text-white shadow-xl transition hover:bg-red-500 active:scale-95"
+                aria-label={isConnected ? 'End Call' : 'Hang Up'}
+              >
+                <PhoneOff className="h-6 w-6" /> {isConnected ? 'End Call' : 'Hang Up'}
+              </button>
+            </div>
           </>
         )}
       </div>
@@ -488,7 +516,7 @@ function CallControl({
       onClick={onClick}
       title={label}
       aria-label={label}
-      className={`flex h-14 w-14 items-center justify-center rounded-full border transition ${
+      className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-full border transition ${
         active
           ? 'border-violet-400/60 bg-violet-500/35 text-white'
           : 'border-white/15 bg-white/10 text-white hover:bg-white/20'

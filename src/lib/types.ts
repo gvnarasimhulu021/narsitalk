@@ -140,6 +140,10 @@ export interface CallSignalBase {
     | 'call_answered'
     | 'call_rejected'
     | 'switch_to_video'
+    | 'video_upgrade_request'
+    | 'video_upgrade_accepted'
+    | 'video_upgrade_declined'
+    | 'call_busy'
     | 'end_call'
   callId: string
   from: string

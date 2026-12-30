@@ -2,8 +2,12 @@
 import {
   ArrowLeft,
   Ban,
+  FileText,
+  Image as ImageIcon,
   Loader2,
+  MapPin,
   MessageSquareDashed,
+  Mic,
   Phone,
   PhoneMissed,
   Pin,
@@ -250,7 +254,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
               {isNote
                 ? 'Only you can see this chat'
                 : typingUsers.length
-                  ? `${typingUsers.join(', ')} typingâ€¦`
+                  ? `${typingUsers.join(', ')} typing…`
                   : formatLastSeen(other?.last_seen, Boolean(other?.is_online))}
             </p>
           </div>
@@ -301,7 +305,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
             autoFocus
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
-            placeholder="Search messagesâ€¦"
+            placeholder="Search messages…"
             className="flex-1 bg-transparent text-sm text-main outline-none placeholder:text-muted"
           />
           {searchText && (
@@ -328,7 +332,23 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
               <span className="block truncate text-xs text-main">
                 {pinnedMessage.is_deleted
                   ? 'This message was deleted'
-                  : pinnedMessage.body || (pinnedMessage.media_type ? `ðŸ“Ž ${pinnedMessage.media_type}` : '')}
+                  : pinnedMessage.body ||
+                    (pinnedMessage.media_type ? (
+                      <span className="inline-flex items-center gap-1">
+                        {pinnedMessage.media_type === 'document' ? (
+                          <FileText className="h-3 w-3 shrink-0 text-violet-400" />
+                        ) : pinnedMessage.media_type === 'location' ? (
+                          <MapPin className="h-3 w-3 shrink-0 text-violet-400" />
+                        ) : pinnedMessage.media_type === 'image' ? (
+                          <ImageIcon className="h-3 w-3 shrink-0 text-violet-400" />
+                        ) : pinnedMessage.media_type === 'audio' ? (
+                          <Mic className="h-3 w-3 shrink-0 text-violet-400" />
+                        ) : (
+                          <Video className="h-3 w-3 shrink-0 text-violet-400" />
+                        )}
+                        {pinnedMessage.media_type}
+                      </span>
+                    ) : '')}
               </span>
             </span>
           </button>
@@ -377,7 +397,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
               {searchText
                 ? 'Try another search term'
                 : isNote
-                  ? 'Save reminders, links, or thoughts here â€” only you can see them.'
+                  ? 'Save reminders, links, or thoughts here — only you can see them.'
                   : 'Say hello! Messages are end-to-end encrypted in transit.'}
             </p>
           </div>
@@ -439,7 +459,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
               <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-violet-400 [animation-delay:-0.15s]" />
               <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-violet-400" />
             </span>
-            <span>{typingUsers.join(', ')} typingâ€¦</span>
+            <span>{typingUsers.join(', ')} typing…</span>
           </div>
         )}
       </div>
