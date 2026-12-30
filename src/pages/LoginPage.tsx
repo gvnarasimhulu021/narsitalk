@@ -17,8 +17,8 @@ export function LoginPage() {
 
   useEffect(() => {
     if (countdown <= 0) return
-    const timer = window.setInterval(() => setCountdown((c) => Math.max(0, c - 1)), 1000)
-    return () => window.clearInterval(timer)
+    const timer = window.setTimeout(() => setCountdown((c) => Math.max(0, c - 1)), 1000)
+    return () => window.clearTimeout(timer)
   }, [countdown])
 
   useEffect(() => {
@@ -26,6 +26,7 @@ export function LoginPage() {
   }, [step])
 
   const sendOtp = async (target = email) => {
+    if (busy || countdown > 0) return
     const clean = target.trim().toLowerCase()
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
       setError('Enter a valid email address')
@@ -46,20 +47,24 @@ export function LoginPage() {
     setEmail(clean)
     setDigits(Array(6).fill(''))
     setStep('otp')
-    setCountdown(45)
+    // Lock sending/resending for 60s so two codes are never requested back-to-back.
+    setCountdown(60)
     setInfo(`We sent a 6-digit verification code to ${clean}`)
   }
 
   const verify = async (code: string) => {
-    if (code.length !== 6) {
+    if (busy) return
+    const cleanCode = code.trim()
+    const cleanEmail = email.trim().toLowerCase()
+    if (cleanCode.length !== 6) {
       setError('Enter all 6 digits')
       return
     }
     setBusy(true)
     setError('')
     const { error: verifyError } = await supabase.auth.verifyOtp({
-      email,
-      token: code,
+      email: cleanEmail,
+      token: cleanCode,
       type: 'email',
     })
     setBusy(false)
@@ -154,12 +159,16 @@ export function LoginPage() {
 
                 <button
                   type="submit"
-                  disabled={busy}
+                  disabled={busy || countdown > 0}
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-purple py-3.5 text-sm font-semibold text-white shadow-lg shadow-purple-900/30 transition hover:brightness-110 disabled:opacity-60"
                 >
                   {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                  {busy ? 'Sending code…' : 'Send verification code'}
-                  {!busy && <ArrowRight className="h-4 w-4" />}
+                  {busy
+                    ? 'Sending code…'
+                    : countdown > 0
+                      ? `Resend OTP in 0:${String(countdown).padStart(2, '0')}`
+                      : 'Send verification code'}
+                  {!busy && countdown <= 0 && <ArrowRight className="h-4 w-4" />}
                 </button>
               </form>
 
@@ -213,17 +222,16 @@ export function LoginPage() {
               </button>
 
               <div className="mt-5 text-center text-xs text-muted">
-                {countdown > 0 ? (
-                  <span>Resend code in 0:{String(countdown).padStart(2, '0')}</span>
-                ) : (
-                  <button
-                    onClick={() => void sendOtp()}
-                    disabled={busy}
-                    className="font-semibold text-violet-400 hover:text-violet-300"
-                  >
-                    Didn&apos;t receive it? Resend code
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => void sendOtp()}
+                  disabled={busy || countdown > 0}
+                  className="font-semibold text-violet-400 hover:text-violet-300 disabled:cursor-not-allowed disabled:text-muted disabled:opacity-70"
+                >
+                  {countdown > 0
+                    ? `Resend OTP in 0:${String(countdown).padStart(2, '0')}`
+                    : "Didn't receive it? Resend OTP"}
+                </button>
               </div>
             </>
           )}
