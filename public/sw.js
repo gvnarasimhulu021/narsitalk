@@ -5,14 +5,21 @@ self.addEventListener('install', () => {
 })
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim())
+  event.waitUntil(
+    (async () => {
+      try {
+        const keys = await caches.keys()
+        await Promise.all(keys.map((key) => caches.delete(key)))
+      } catch {
+        // Cache cleanup is best-effort.
+      }
+      await self.clients.claim()
+    })(),
+  )
 })
 
-// Network-first pass-through: never cache Supabase, WebRTC, or API requests.
-self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return
-  event.respondWith(fetch(event.request))
-})
+// No fetch listener: navigation, cross-origin, and Supabase requests are left
+// entirely to the browser/network so they can never fail with ERR_FAILED.
 
 self.addEventListener('push', (event) => {
   let data = {}
