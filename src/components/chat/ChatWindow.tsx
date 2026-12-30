@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from 'react'
+﻿import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Ban,
@@ -51,6 +51,7 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
   } = useApp()
   const { startCall } = useCall()
   const conv = summary.conversation
+  const activeConversationId = conv.id
   const other = summary.other
   const isNote = isPersonalNote(summary)
 
@@ -64,8 +65,13 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchText, setSearchText] = useState('')
 
-  const bottomRef = useRef<HTMLDivElement | null>(null)
-  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null)
+
+  const scrollToBottomInstant = () => {
+    const el = messagesContainerRef.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+  }
 
   useEffect(() => {
     setReplyingTo(null)
@@ -117,40 +123,70 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
 
   const prevConvId = useRef<string | null>(null)
   const prevLastKey = useRef<string>('')
+  const pendingOpenRef = useRef<string | null>(null)
+  const pinRafRef = useRef<number | null>(null)
+  const pinTimersRef = useRef<number[]>([])
 
-  useEffect(() => {
+  const clearPinTimers = () => {
+    if (pinRafRef.current !== null) {
+      cancelAnimationFrame(pinRafRef.current)
+      pinRafRef.current = null
+    }
+    pinTimersRef.current.forEach((id) => window.clearTimeout(id))
+    pinTimersRef.current = []
+  }
+
+  useEffect(() => () => clearPinTimers(), [])
+
+  useLayoutEffect(() => {
+    const isNewChat = prevConvId.current !== activeConversationId
+    if (isNewChat) {
+      clearPinTimers()
+      pendingOpenRef.current = activeConversationId
+      prevConvId.current = activeConversationId
+      prevLastKey.current = ''
+    }
+
     if (loadingMessages) return
 
     if (initialHighlight && messages.some((m) => m.id === initialHighlight)) {
+      clearPinTimers()
+      pendingOpenRef.current = null
       window.setTimeout(() => jumpTo(initialHighlight), 250)
-      prevConvId.current = conv.id
       prevLastKey.current = lastMessageKey
       return
     }
 
-    const isNewChat = prevConvId.current !== conv.id
-    const isNewMessage = prevLastKey.current !== lastMessageKey
-    const el = scrollRef.current
-    const distanceFromBottom = el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0
-    const nearBottom = distanceFromBottom < 140
-
-    if (isNewChat) {
-      // Opening a chat: always land on the latest message.
-      requestAnimationFrame(() => {
-        bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
-        window.setTimeout(() => {
-          bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
-        }, 60)
-      })
-    } else if (isNewMessage && nearBottom) {
-      // New realtime message while reading near bottom: smooth scroll.
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    if (isNewChat || pendingOpenRef.current === activeConversationId) {
+      // Opening a chat: force an instant jump to the very bottom, and repeat
+      // after layout / late image rendering / mobile keyboard resize.
+      scrollToBottomInstant()
+      if (pinTimersRef.current.length === 0) {
+        pinRafRef.current = requestAnimationFrame(scrollToBottomInstant)
+        pinTimersRef.current.push(
+          window.setTimeout(scrollToBottomInstant, 100),
+          window.setTimeout(() => {
+            scrollToBottomInstant()
+            pendingOpenRef.current = null
+            pinRafRef.current = null
+            pinTimersRef.current = []
+          }, 300),
+        )
+      }
+      prevLastKey.current = lastMessageKey
+      return
     }
 
-    prevConvId.current = conv.id
+    const isNewMessage = prevLastKey.current !== lastMessageKey
+    const el = messagesContainerRef.current
+    const distanceFromBottom = el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0
+    if (isNewMessage && el && distanceFromBottom < 140) {
+      // Brand-new message after the chat is already open: smooth scroll only.
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    }
     prevLastKey.current = lastMessageKey
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lastMessageKey, conv.id, initialHighlight, loadingMessages])
+  }, [activeConversationId, messages.length, lastMessageKey, initialHighlight, loadingMessages])
 
   const typingUsers = useMemo(() => {
     const map = typingByConversation[conv.id] || {}
@@ -321,7 +357,10 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
       )}
 
       {/* Messages */}
-      <div ref={scrollRef} className="scrollbar-thin flex-1 overflow-y-auto py-3">
+      <div
+        ref={messagesContainerRef}
+        className="scrollbar-thin [overflow-anchor:none] flex-1 overflow-y-auto py-3"
+      >
         {loadingMessages ? (
           <div className="flex h-full items-center justify-center">
             <Loader2 className="h-6 w-6 animate-spin text-violet-400" />
@@ -403,7 +442,6 @@ export function ChatWindow({ summary, onBack, onOpenStars, initialHighlight }: C
             <span>{typingUsers.join(', ')} typingâ€¦</span>
           </div>
         )}
-        <div ref={bottomRef} />
       </div>
 
       {/* Composer */}

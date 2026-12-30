@@ -14,6 +14,7 @@ import {
   applyAudioOutput,
   defaultAudioOutputMode,
   detectBluetoothAudioOutput,
+  localVideoEl,
   playRemoteMedia,
 } from '../lib/callMedia'
 import { stopRingtone, unlockAudio } from '../lib/callAudio'
@@ -891,40 +892,69 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (!current || !pc || !local) return
     const nextFacing: 'user' | 'environment' =
       current.facingMode === 'user' ? 'environment' : 'user'
+
+    // 1 & 2: Toggle facingMode and STOP the old local video track FIRST so the
+    // mobile camera hardware is released before requesting the other camera.
+    const oldVideoTrack = local.getVideoTracks()[0]
+    if (oldVideoTrack) {
+      oldVideoTrack.stop()
+      local.removeTrack(oldVideoTrack)
+    }
+
+    // 3: Request the exact new camera; fall back to ideal for single-webcam laptops.
+    let newStream: MediaStream
     try {
-      const newStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: nextFacing } },
-      })
-      const newTrack = newStream.getVideoTracks()[0]
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video')
-      if (sender) await sender.replaceTrack(newTrack)
-      else {
-        pc.addTrack(newTrack, newStream)
-        const offer = await pc.createOffer()
-        await pc.setLocalDescription(offer)
-        await signal(current.remoteUserId, {
-          type: 'CALL_OFFER',
-          callId: current.callId,
-          callType: current.callType,
-          conversationId: current.conversationId,
-          sdp: pc.localDescription?.toJSON() || offer,
+      try {
+        newStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { exact: nextFacing } },
         })
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'OverconstrainedError') {
+          newStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: nextFacing } },
+          })
+        } else {
+          throw err
+        }
       }
-      local.getVideoTracks().forEach((t) => {
-        local.removeTrack(t)
-        t.stop()
-      })
-      local.addTrack(newTrack)
-      newStream.getVideoTracks().forEach((t) => {
-        if (t !== newTrack) t.stop()
-      })
-      setLocalStream(new MediaStream(local.getTracks()))
-      updateCall({ facingMode: nextFacing, cameraOn: true, callType: 'video' })
     } catch (err) {
       console.error('switchCamera', err)
       notify('Could not switch camera', 'error')
+      return
     }
-  }, [updateCall, signal, notify])
+
+    const newVideoTrack = newStream.getVideoTracks()[0]
+    if (!newVideoTrack) {
+      notify('Could not switch camera', 'error')
+      return
+    }
+    newVideoTrack.enabled = true
+
+    // 4: Replace the active sender's track (no createOffer / renegotiation).
+    const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video')
+    if (videoSender) {
+      await videoSender.replaceTrack(newVideoTrack)
+    } else {
+      pc.addTrack(newVideoTrack, newStream)
+    }
+
+    // 5: Fresh stream with existing audio track(s) + new video track; update preview immediately.
+    const updatedStream = new MediaStream([...local.getAudioTracks(), newVideoTrack])
+    localRef.current = updatedStream
+    setLocalStream(updatedStream)
+    if (localVideoEl.current) {
+      localVideoEl.current.srcObject = updatedStream
+      void localVideoEl.current.play().catch(() => {
+        // Autoplay of muted local preview may be blocked; srcObject is still attached.
+      })
+    }
+    newStream.getVideoTracks().forEach((t) => {
+      if (t !== newVideoTrack) t.stop()
+    })
+
+    // 6: CallOverlay mirrors local video only when facingMode === 'user'.
+    updateCall({ facingMode: nextFacing, cameraOn: true, callType: 'video' })
+  }, [updateCall, notify])
 
   const switchCallType = useCallback(async () => {
     const current = callRef.current

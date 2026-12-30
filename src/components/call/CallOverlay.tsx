@@ -18,6 +18,7 @@ import { useApp } from '../../context/AppContext'
 import {
   applyAudioOutput,
   enableRemoteAudio,
+  localVideoEl,
   playRemoteMedia,
   remoteAudioEl,
   remoteVideoEl,
@@ -124,11 +125,13 @@ export function CallOverlay() {
     () => () => {
       remoteAudioEl.current = null
       remoteVideoEl.current = null
+      localVideoEl.current = null
     },
     [],
   )
 
   useEffect(() => {
+    localVideoEl.current = localVideoRef.current
     if (localVideoRef.current) localVideoRef.current.srcObject = localStream
   }, [localStream, callStatus, activeCall?.callType])
 

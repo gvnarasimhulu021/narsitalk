@@ -9,6 +9,7 @@ export type AudioOutputMode = 'earpiece' | 'speaker' | 'bluetooth'
 
 export const remoteAudioEl: { current: HTMLAudioElement | null } = { current: null }
 export const remoteVideoEl: { current: HTMLVideoElement | null } = { current: null }
+export const localVideoEl: { current: HTMLVideoElement | null } = { current: null }
 
 export function isMobileDevice(): boolean {
   if (typeof navigator === 'undefined') return false
