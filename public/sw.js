@@ -22,27 +22,39 @@ self.addEventListener('push', (event) => {
     data = { body: event.data ? event.data.text() : '' }
   }
   const title = data.title || 'NarsiTalk'
+  const body = data.body || 'You have a new message'
+  const type = data.type || 'message'
+  const isCall = type === 'call'
   const options = {
-    body: data.body || 'You have a new message',
+    body,
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
-    tag: data.tag || 'narsitalk',
-    data: { url: APP_URL },
+    tag: isCall ? 'incoming-call' : 'chat-message',
+    renotify: true,
+    requireInteraction: isCall,
+    vibrate: isCall ? [500, 200, 500, 200, 500] : [200, 100, 200],
+    data: { url: data.url || '/', callId: data.callId },
   }
   event.waitUntil(self.registration.showNotification(title, options))
 })
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
+  const rawUrl = event.notification.data && event.notification.data.url
+  const target = new URL(rawUrl || APP_URL, self.location.origin).href
   event.waitUntil(
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
       .then((clients) => {
         for (const client of clients) {
-          if ('focus' in client) return client.focus()
+          if (client.url === target && 'focus' in client) return client.focus()
         }
-        return self.clients.openWindow(APP_URL)
+        const appClient = clients.find(
+          (client) => new URL(client.url).origin === self.location.origin && 'focus' in client,
+        )
+        if (appClient) return appClient.focus()
+        return self.clients.openWindow(target)
       })
-      .catch(() => self.clients.openWindow(APP_URL)),
+      .catch(() => self.clients.openWindow(target)),
   )
 })

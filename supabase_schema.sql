@@ -163,6 +163,23 @@ create table if not exists public.calls (
 
 alter table public.calls add column if not exists answered_at timestamptz;
 
+-- Global admin-controlled default ringtone & notification tone (single row, id = 1)
+create table if not exists public.app_settings (
+  id integer primary key check (id = 1),
+  default_ringtone_url text not null default 'builtin:classic',
+  default_notification_tone_url text not null default 'builtin:soft-chime',
+  updated_at timestamptz not null default now()
+);
+
+insert into public.app_settings (id) values (1) on conflict (id) do nothing;
+
+-- Client-side Web Push subscriptions for background notifications
+create table if not exists public.push_subscriptions (
+  user_id uuid primary key references public.profiles (id) on delete cascade,
+  subscription jsonb not null,
+  updated_at timestamptz not null default now()
+);
+
 -- Allow video/document media types on databases created with the older check
 do $$
 begin
@@ -196,6 +213,7 @@ alter table public.conversation_members replica identity full;
 alter table public.profiles replica identity full;
 alter table public.announcements replica identity full;
 alter table public.calls replica identity full;
+alter table public.app_settings replica identity full;
 
 -- ----------------------------------------------------------------------------
 -- 3. Security-Definer Helper Functions (avoid RLS recursion)
@@ -437,6 +455,8 @@ alter table public.reports enable row level security;
 alter table public.announcements enable row level security;
 alter table public.call_logs enable row level security;
 alter table public.calls enable row level security;
+alter table public.app_settings enable row level security;
+alter table public.push_subscriptions enable row level security;
 
 -- Helpers to drop policies if they exist (idempotent re-runs)
 create or replace function public.drop_policy_if_exists(p_table text, p_name text)
@@ -663,6 +683,36 @@ create policy "Participants update call status"
   using (caller_id = auth.uid() or receiver_id = auth.uid())
   with check (caller_id = auth.uid() or receiver_id = auth.uid());
 
+-- APP SETTINGS (readable by all signed-in users, editable only by admins)
+select public.drop_policy_if_exists('app_settings', 'Authenticated users read app settings');
+create policy "Authenticated users read app settings"
+  on public.app_settings for select to authenticated using (true);
+select public.drop_policy_if_exists('app_settings', 'Admins update app settings');
+create policy "Admins update app settings"
+  on public.app_settings for update to authenticated
+  using (public.is_admin()) with check (public.is_admin());
+select public.drop_policy_if_exists('app_settings', 'Admins insert app settings');
+create policy "Admins insert app settings"
+  on public.app_settings for insert to authenticated with check (public.is_admin());
+
+-- PUSH SUBSCRIPTIONS (each user manages only their own subscription)
+select public.drop_policy_if_exists('push_subscriptions', 'Users read own push subscription');
+create policy "Users read own push subscription"
+  on public.push_subscriptions for select to authenticated
+  using (user_id = auth.uid() or public.is_admin());
+select public.drop_policy_if_exists('push_subscriptions', 'Users insert own push subscription');
+create policy "Users insert own push subscription"
+  on public.push_subscriptions for insert to authenticated
+  with check (user_id = auth.uid());
+select public.drop_policy_if_exists('push_subscriptions', 'Users update own push subscription');
+create policy "Users update own push subscription"
+  on public.push_subscriptions for update to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+select public.drop_policy_if_exists('push_subscriptions', 'Users delete own push subscription');
+create policy "Users delete own push subscription"
+  on public.push_subscriptions for delete to authenticated
+  using (user_id = auth.uid());
+
 -- ----------------------------------------------------------------------------
 -- 6. Supabase Realtime Publication
 -- ----------------------------------------------------------------------------
@@ -671,7 +721,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['messages', 'message_reactions', 'conversation_members', 'profiles', 'announcements', 'call_logs', 'calls']
+  foreach t in array array['messages', 'message_reactions', 'conversation_members', 'profiles', 'announcements', 'call_logs', 'calls', 'app_settings']
   loop
     if not exists (
       select 1 from pg_publication_tables
@@ -721,6 +771,35 @@ create policy "Users delete own and view-once or moderated files"
       or public.is_admin()
     )
   );
+
+-- ----------------------------------------------------------------------------
+-- 8. Storage Bucket & Policies (tones — admin default ringtones)
+-- ----------------------------------------------------------------------------
+
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('tones', 'tones', true, 5242880)
+on conflict (id) do update set public = true, file_size_limit = excluded.file_size_limit;
+
+select public.drop_storage_policy_if_exists('Authenticated users read tones');
+create policy "Authenticated users read tones"
+  on storage.objects for select to authenticated
+  using (bucket_id = 'tones');
+
+select public.drop_storage_policy_if_exists('Admins upload tones');
+create policy "Admins upload tones"
+  on storage.objects for insert to authenticated
+  with check (bucket_id = 'tones' and public.is_admin());
+
+select public.drop_storage_policy_if_exists('Admins update tones');
+create policy "Admins update tones"
+  on storage.objects for update to authenticated
+  using (bucket_id = 'tones' and public.is_admin())
+  with check (bucket_id = 'tones' and public.is_admin());
+
+select public.drop_storage_policy_if_exists('Admins delete tones');
+create policy "Admins delete tones"
+  on storage.objects for delete to authenticated
+  using (bucket_id = 'tones' and public.is_admin());
 
 -- ============================================================================
 -- Run this once after your first login to become an admin:

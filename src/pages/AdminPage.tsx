@@ -23,6 +23,7 @@ import { useApp } from '../context/AppContext'
 import { useAuth } from '../context/AuthContext'
 import { Avatar } from '../components/common/Avatar'
 import { Modal } from '../components/common/Modal'
+import { AdminToneManager } from '../components/admin/AdminToneManager'
 
 type AdminReport = Report & {
   reporter?: Profile | null
@@ -42,7 +43,7 @@ export function AdminPage() {
   const { notify } = useApp()
   const { profile } = useAuth()
   const navigate = useNavigate()
-  const [tab, setTab] = useState<'users' | 'reports' | 'announcements'>('users')
+  const [tab, setTab] = useState<'users' | 'tones' | 'reports' | 'announcements'>('users')
   const [stats, setStats] = useState<Stats>({
     totalUsers: 0,
     onlineNow: 0,
@@ -145,7 +146,7 @@ export function AdminPage() {
       .eq('id', banTarget.userId)
     setBusy(false)
     if (error) notify(error.message, 'error')
-    else notify(`${banTarget.name} suspended`, 'success')
+    else notify(`${banTarget.name} blocked`, 'success')
     setBanTarget(null)
     setBanReason('')
   }
@@ -156,7 +157,7 @@ export function AdminPage() {
       .update({ is_banned: false, banned_reason: null })
       .eq('id', userId)
     if (error) notify(error.message, 'error')
-    else notify(`${name} unsuspended`, 'success')
+    else notify(`${name} unblocked`, 'success')
   }
 
   const toggleAdmin = async (u: Profile) => {
@@ -264,7 +265,7 @@ export function AdminPage() {
 
           {/* Tabs */}
           <div className="flex gap-1 border-b border-theme">
-            {(['users', 'reports', 'announcements'] as const).map((t) => (
+            {(['users', 'tones', 'reports', 'announcements'] as const).map((t) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}
@@ -273,7 +274,7 @@ export function AdminPage() {
                   tab === t ? 'text-violet-400' : 'text-muted hover:text-main',
                 )}
               >
-                {t}
+                {t === 'tones' ? 'Tones' : t}
                 {t === 'reports' && stats.openReports > 0 && (
                   <span className="ml-1.5 rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] text-white">
                     {stats.openReports}
@@ -330,11 +331,22 @@ export function AdminPage() {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate text-sm font-semibold text-main">{displayName(u)}</span>
+                        <span
+                          className={cn(
+                            'rounded px-1.5 py-0.5 text-[10px] font-semibold',
+                            u.is_online
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-zinc-500/15 text-muted',
+                          )}
+                        >
+                          {u.is_online ? 'Online' : 'Offline'}
+                        </span>
                         {u.is_admin && <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold text-violet-300">ADMIN</span>}
-                        {u.is_banned && <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold text-rose-400">BANNED</span>}
+                        {u.is_banned && <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold text-rose-400">BLOCKED</span>}
                       </div>
                       <p className="truncate text-[11px] text-muted">
-                        {u.email} {u.phone ? `· ${u.phone}` : ''} · joined {formatListTime(u.created_at)}
+                        {u.display_name || 'Unnamed'} · {u.email || 'No email'}
+                        {u.phone ? ` · ${u.phone}` : ''} · joined {formatListTime(u.created_at)}
                       </p>
                       {u.is_banned && u.banned_reason && (
                         <p className="mt-0.5 text-[11px] text-rose-400">Reason: {u.banned_reason}</p>
@@ -359,14 +371,15 @@ export function AdminPage() {
                           onClick={() => void unban(u.id, displayName(u))}
                           className="flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-400"
                         >
-                          <CheckCircle2 className="h-3.5 w-3.5" /> Unban
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Unblock
                         </button>
                       ) : (
                         <button
                           onClick={() => setBanTarget({ userId: u.id, name: displayName(u) })}
+                          title="Block user"
                           className="flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-rose-400"
                         >
-                          <Ban className="h-3.5 w-3.5" /> Ban
+                          <Ban className="h-3.5 w-3.5" /> Block
                         </button>
                       )}
                     </div>
@@ -432,7 +445,7 @@ export function AdminPage() {
                 )}
               </div>
             </div>
-          ) : (
+          ) : tab === 'announcements' ? (
             <div className="surface max-w-2xl rounded-2xl border p-5">
               <h2 className="flex items-center gap-2 text-sm font-semibold text-main">
                 <Megaphone className="h-4 w-4 text-violet-400" /> Global System Banner
@@ -471,15 +484,17 @@ export function AdminPage() {
                 )}
               </div>
             </div>
+          ) : (
+            <AdminToneManager />
           )}
         </div>
       </div>
 
       {/* Ban modal */}
-      <Modal open={Boolean(banTarget)} onClose={() => setBanTarget(null)} title="Suspend user">
+      <Modal open={Boolean(banTarget)} onClose={() => setBanTarget(null)} title="Block user">
         <div className="space-y-4 p-5">
           <p className="text-sm text-main">
-            Suspend <span className="font-semibold">{banTarget?.name}</span>? They will be locked out
+            Block <span className="font-semibold">{banTarget?.name}</span>? They will be locked out
             of chats and unable to send messages.
           </p>
           <div>
@@ -503,7 +518,7 @@ export function AdminPage() {
               disabled={busy}
               className="flex-1 rounded-xl bg-rose-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
             >
-              {busy ? 'Suspending…' : 'Suspend user'}
+              {busy ? 'Blocking…' : 'Block user'}
             </button>
           </div>
         </div>

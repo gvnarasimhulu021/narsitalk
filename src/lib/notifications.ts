@@ -2,6 +2,18 @@ export const APP_NOTIFICATION_URL = 'https://narsitalk.vercel.app'
 
 let pendingPermissionRequest: Promise<NotificationPermission | 'unsupported'> | null = null
 
+export interface BackgroundNotificationOptions {
+  type?: 'call' | 'message'
+  tag?: string
+  callId?: string
+  url?: string
+}
+
+type ExtendedNotificationOptions = NotificationOptions & {
+  renotify?: boolean
+  vibrate?: number[]
+}
+
 export function getCurrentNotificationPermission(): NotificationPermission | 'unsupported' {
   if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported'
   return Notification.permission
@@ -28,26 +40,50 @@ export function requestNotificationPermission(): Promise<NotificationPermission 
 export function showBackgroundNotification(
   title: string,
   body: string,
-  tag = 'narsitalk',
+  options: string | BackgroundNotificationOptions = {},
 ): void {
   if (document.visibilityState !== 'hidden') return
   if (getCurrentNotificationPermission() !== 'granted') return
   if (!('serviceWorker' in navigator)) return
 
-  const options: NotificationOptions = {
+  const opts: BackgroundNotificationOptions =
+    typeof options === 'string' ? { tag: options } : options
+  const type = opts.type || 'message'
+  const callOptions: ExtendedNotificationOptions =
+    type === 'call'
+      ? {
+          requireInteraction: true,
+          vibrate: [500, 200, 500, 200, 500],
+        }
+      : {
+          vibrate: [200, 100, 200],
+        }
+
+  const notificationOptions: ExtendedNotificationOptions = {
     body,
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
-    tag,
-    data: { url: APP_NOTIFICATION_URL },
+    tag: opts.tag || (type === 'call' ? 'incoming-call' : 'chat-message'),
+    renotify: true,
+    ...callOptions,
+    data: { url: opts.url || APP_NOTIFICATION_URL, callId: opts.callId },
   }
   void navigator.serviceWorker.ready
-    .then((reg) => reg.showNotification(title, options))
+    .then((reg) => reg.showNotification(title, notificationOptions))
     .catch(() => {
       try {
-        new Notification(title, options)
+        new Notification(title, notificationOptions)
       } catch {
         // Notification display is best-effort.
       }
     })
+}
+
+/** Dismiss any lingering incoming-call notification once the call is answered, declined or ended. */
+export function closeIncomingCallNotification(): void {
+  if (!('serviceWorker' in navigator)) return
+  void navigator.serviceWorker.ready
+    .then((reg) => reg.getNotifications({ tag: 'incoming-call' }))
+    .then((list) => list.forEach((n) => n.close()))
+    .catch(() => undefined)
 }

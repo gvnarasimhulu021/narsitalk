@@ -18,7 +18,7 @@ import {
   playRemoteMedia,
 } from '../lib/callMedia'
 import { stopRingtone, unlockAudio } from '../lib/callAudio'
-import { showBackgroundNotification } from '../lib/notifications'
+import { closeIncomingCallNotification, showBackgroundNotification } from '../lib/notifications'
 import type {
   CallLogStatus,
   CallLogType,
@@ -34,11 +34,11 @@ export type GlobalCallStatus = 'idle' | 'calling' | 'ringing' | 'connected'
 
 export type AudioOutputMode = 'earpiece' | 'speaker' | 'bluetooth'
 
-function notifyIncomingCall(callerName: string, callType: CallType) {
+function notifyIncomingCall(callerName: string, callType: CallType, callId?: string) {
   showBackgroundNotification(
     callerName || 'NarsiTalk',
     callType === 'video' ? 'Incoming video call' : 'Incoming voice call',
-    'narsitalk-incoming-call',
+    { type: 'call', tag: 'incoming-call', callId },
   )
 }
 
@@ -351,6 +351,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [clearTimers])
 
   const cleanup = useCallback(() => {
+    closeIncomingCallNotification()
     stopRingtone()
     stopMedia()
     updateCall(null)
@@ -592,6 +593,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     (current: ActiveCall, answeredAt?: string) => {
       if (answeredHandled.current.has(current.callId)) return
       answeredHandled.current.add(current.callId)
+      closeIncomingCallNotification()
       if (ringTimer.current) {
         window.clearTimeout(ringTimer.current)
         ringTimer.current = null
@@ -822,6 +824,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const acceptCall = useCallback(async () => {
     const current = callRef.current
     if (!current || current.status !== 'incoming') return
+    // Answering dismisses any lingering incoming-call notification immediately.
+    closeIncomingCallNotification()
     // Unlock audio in the Answer tap so remote voice plays on mobile Chrome/desktop
     unlockAudio()
     void playRemoteMedia()
@@ -1123,7 +1127,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
         if (sig.callerName) setRemoteProfileName(sig.callerName)
         incomingDbHandled.current.add(sig.callId)
-        notifyIncomingCall(sig.callerName || remoteProfileNameRef.current || 'Someone', sig.callType)
+        notifyIncomingCall(
+          sig.callerName || remoteProfileNameRef.current || 'Someone',
+          sig.callType,
+          sig.callId,
+        )
         updateCall({
           status: 'incoming',
           callType: sig.callType,
@@ -1195,7 +1203,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
           return
         }
         offerRef.current = sig.sdp || null
-        notifyIncomingCall(sig.callerName || remoteProfileNameRef.current || 'Someone', sig.callType)
+        notifyIncomingCall(
+          sig.callerName || remoteProfileNameRef.current || 'Someone',
+          sig.callType,
+          sig.callId,
+        )
         updateCall({
           status: 'incoming',
           callType: sig.callType,
@@ -1447,7 +1459,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         if (cancelled || callRef.current) return
         const callerName = caller?.display_name || caller?.email?.split('@')[0] || 'NarsiTalk user'
         setRemoteProfileName(callerName)
-        notifyIncomingCall(callerName, fromLogType(rec.call_type))
+        notifyIncomingCall(callerName, fromLogType(rec.call_type), rec.id)
         updateCall({
           status: 'incoming',
           callType: fromLogType(rec.call_type),

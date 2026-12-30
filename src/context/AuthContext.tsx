@@ -9,7 +9,8 @@ import {
 } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
-import { requestNotificationPermission } from '../lib/notifications'
+import { getCurrentNotificationPermission } from '../lib/notifications'
+import { subscribeUserToPush } from '../lib/push'
 import type { Announcement, Profile } from '../lib/types'
 
 interface AuthValue {
@@ -56,7 +57,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!active) return
       setSession(data.session)
       if (data.session?.user.id) {
-        void requestNotificationPermission()
+        if (getCurrentNotificationPermission() === 'granted') void subscribeUserToPush()
         await loadProfile(data.session.user.id)
       }
       setLoading(false)
@@ -65,7 +66,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession)
       if (nextSession?.user.id) {
-        void requestNotificationPermission()
+        if (getCurrentNotificationPermission() === 'granted') void subscribeUserToPush()
         void loadProfile(nextSession.user.id)
       } else {
         setProfile(null)

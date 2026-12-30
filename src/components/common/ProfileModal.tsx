@@ -5,6 +5,7 @@ import { useApp } from '../../context/AppContext'
 import { isDuplicateKeyError } from '../../lib/utils'
 import { Avatar } from './Avatar'
 import { Modal } from './Modal'
+import { ToneSettings } from './ToneSettings'
 
 interface ProfileModalProps {
   open: boolean
@@ -159,6 +160,8 @@ export function ProfileModal({ open, onClose, onGoStarred, onGoAdmin, isAdmin }:
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
             {saving ? 'Saving…' : 'Save profile'}
           </button>
+
+          <ToneSettings />
 
           {(onGoStarred || (isAdmin && onGoAdmin)) && (
             <div className="grid grid-cols-2 gap-2">

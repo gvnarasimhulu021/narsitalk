@@ -1,15 +1,17 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Loader2 } from 'lucide-react'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { AppProvider } from './context/AppContext'
+import { ToneProvider } from './context/ToneContext'
 import { CALL_ID_CHANGE_EVENT, CallProvider, useCall } from './context/CallContext'
 import { unlockAudio } from './lib/callAudio'
-import { requestNotificationPermission } from './lib/notifications'
+import { supabase } from './lib/supabase'
 import { ThemeProvider } from './context/ThemeContext'
 import { CallOverlay } from './components/call/CallOverlay'
 import { Toasts } from './components/common/Toasts'
 import { AppLogo } from './components/common/AppLogo'
+import { BackgroundNotificationsBanner } from './components/common/BackgroundNotificationsBanner'
 import { LoginPage } from './pages/LoginPage'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { SuspendedPage } from './pages/SuspendedPage'
@@ -57,8 +59,36 @@ function OnboardingRoute() {
 }
 
 function AdminRoute() {
-  const { isAdmin } = useAuth()
-  if (!isAdmin) return <Navigate to="/" replace />
+  const { session, loading } = useAuth()
+  const [checking, setChecking] = useState(true)
+  const [allowed, setAllowed] = useState(false)
+  const userId = session?.user.id || null
+
+  useEffect(() => {
+    let active = true
+    if (!userId) {
+      setAllowed(false)
+      setChecking(false)
+      return
+    }
+    setChecking(true)
+    void supabase
+      .from('profiles')
+      .select('is_admin')
+      .eq('id', userId)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (!active) return
+        setAllowed(!error && data?.is_admin === true)
+        setChecking(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [userId])
+
+  if (loading || checking) return <FullScreenLoader />
+  if (!session || !allowed) return <Navigate to="/" replace />
   return <AdminPage />
 }
 
@@ -114,7 +144,6 @@ export default function App() {
     // so incoming call ringtones play reliably on mobile Chrome and desktop browsers.
     const onFirstGesture = () => {
       unlockAudio()
-      void requestNotificationPermission()
     }
     window.addEventListener('pointerdown', onFirstGesture, { once: true })
     window.addEventListener('keydown', onFirstGesture, { once: true })
@@ -127,17 +156,20 @@ export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-        <AppProvider>
-          {/* CallProvider subscribes globally to call:${currentUser.id} as soon as login completes */}
-          <CallProvider>
-            <BrowserRouter>
-              <AppRoutes />
-            </BrowserRouter>
-            <Toasts />
-            {/* Single global call overlay mounted at app root, outside all chat routes */}
-            <CallOverlay />
-          </CallProvider>
-        </AppProvider>
+        <ToneProvider>
+          <AppProvider>
+            {/* CallProvider subscribes globally to call:${currentUser.id} as soon as login completes */}
+            <CallProvider>
+              <BrowserRouter>
+                <AppRoutes />
+              </BrowserRouter>
+              <Toasts />
+              <BackgroundNotificationsBanner />
+              {/* Single global call overlay mounted at app root, outside all chat routes */}
+              <CallOverlay />
+            </CallProvider>
+          </AppProvider>
+        </ToneProvider>
       </AuthProvider>
     </ThemeProvider>
   )

@@ -2,14 +2,84 @@
  * Shared, unlockable Web Audio ringtone / ringback engine.
  * Unlocked on the first pointer/key gesture anywhere in the app so incoming
  * ringtones play reliably on mobile Chrome and desktop browsers.
+ * Supports built-in synthesized tones and custom/admin audio URLs.
  */
+import { DEFAULT_NOTIFICATION_TONE, DEFAULT_RINGTONE, isToneUrl } from './tones'
+
 type RingMode = 'none' | 'incoming' | 'ringback'
+
+interface ToneBar {
+  at: number
+  dur: number
+  freqs: number[]
+  gains: number[]
+  wave?: OscillatorType
+}
+
+interface TonePattern {
+  interval: number
+  bars: ToneBar[]
+}
+
+const TONE_PATTERNS: Record<string, TonePattern> = {
+  'builtin:classic': {
+    interval: 2000,
+    bars: [
+      { at: 0, dur: 0.38, freqs: [659.25, 987.77], gains: [0.32, 0.2] },
+      { at: 0.48, dur: 0.42, freqs: [783.99, 1174.66], gains: [0.32, 0.2] },
+    ],
+  },
+  'builtin:bright': {
+    interval: 1800,
+    bars: [
+      { at: 0, dur: 0.16, freqs: [880, 1318.51], gains: [0.28, 0.14], wave: 'triangle' },
+      { at: 0.2, dur: 0.16, freqs: [987.77, 1479.98], gains: [0.28, 0.14], wave: 'triangle' },
+      { at: 0.4, dur: 0.3, freqs: [1174.66, 1760], gains: [0.3, 0.15], wave: 'triangle' },
+    ],
+  },
+  'builtin:gentle': {
+    interval: 2600,
+    bars: [
+      { at: 0, dur: 0.7, freqs: [523.25, 659.25], gains: [0.22, 0.14] },
+      { at: 0.75, dur: 0.9, freqs: [587.33, 783.99], gains: [0.2, 0.12] },
+    ],
+  },
+  'builtin:urgent': {
+    interval: 1600,
+    bars: [
+      { at: 0, dur: 0.22, freqs: [740, 1108.73], gains: [0.34, 0.18], wave: 'square' },
+      { at: 0.28, dur: 0.22, freqs: [740, 1108.73], gains: [0.34, 0.18], wave: 'square' },
+      { at: 0.62, dur: 0.28, freqs: [880, 1318.51], gains: [0.34, 0.18], wave: 'square' },
+    ],
+  },
+  'builtin:soft-chime': {
+    interval: 1000,
+    bars: [{ at: 0, dur: 0.26, freqs: [783.99, 1046.5], gains: [0.16, 0.1] }],
+  },
+  'builtin:pop': {
+    interval: 1000,
+    bars: [
+      { at: 0, dur: 0.09, freqs: [659.25], gains: [0.2], wave: 'triangle' },
+      { at: 0.11, dur: 0.14, freqs: [987.77], gains: [0.18], wave: 'triangle' },
+    ],
+  },
+  'builtin:sparkle': {
+    interval: 1000,
+    bars: [
+      { at: 0, dur: 0.12, freqs: [1046.5], gains: [0.16] },
+      { at: 0.12, dur: 0.12, freqs: [1318.51], gains: [0.14] },
+      { at: 0.24, dur: 0.2, freqs: [1567.98], gains: [0.13] },
+    ],
+  },
+}
 
 let sharedCtx: AudioContext | null = null
 let ringTimer: number | null = null
 let vibrateTimer: number | null = null
 let resumeTimer: number | null = null
 let mode: RingMode = 'none'
+let incomingTone = DEFAULT_RINGTONE
+let customAudio: HTMLAudioElement | null = null
 
 function getCtx(): AudioContext | null {
   if (typeof window === 'undefined') return null
@@ -62,21 +132,47 @@ function playTone(
   osc.stop(at + duration + 0.02)
 }
 
-/** Pleasant loud dual-tone double chime (E5+B5 -> G5+D6), repeating every 2s. */
-function playIncomingPattern() {
-  const ctx = getCtx()
-  if (!ctx || ctx.state !== 'running' || mode !== 'incoming') return
-  const now = ctx.currentTime + 0.01
-  const bars = [
-    { at: 0, freqs: [659.25, 987.77], gains: [0.32, 0.2], dur: 0.38 },
-    { at: 0.48, freqs: [783.99, 1174.66], gains: [0.32, 0.2], dur: 0.42 },
-  ]
-  for (const bar of bars) {
+function playPattern(ctx: AudioContext, pattern: TonePattern, at: number) {
+  for (const bar of pattern.bars) {
     bar.freqs.forEach((freq, i) => {
-      playTone(ctx, freq, now + bar.at, bar.dur, bar.gains[i], 'sine')
-      playTone(ctx, freq * 2, now + bar.at, bar.dur, bar.gains[i] * 0.16, 'triangle')
+      playTone(ctx, freq, at + bar.at, bar.dur, bar.gains[i] ?? 0.2, bar.wave || 'sine')
+      if (!bar.wave) {
+        playTone(ctx, freq * 2, at + bar.at, bar.dur, (bar.gains[i] ?? 0.2) * 0.16, 'triangle')
+      }
     })
   }
+}
+
+function playCustomUrl(url: string, loop: boolean): HTMLAudioElement | null {
+  try {
+    const audio = new Audio(url)
+    audio.loop = loop
+    audio.volume = loop ? 0.9 : 0.7
+    void audio.play().catch(() => undefined)
+    return audio
+  } catch {
+    return null
+  }
+}
+
+/** Select the resolved admin/user ringtone for incoming calls. */
+export function setIncomingToneSource(choice: string | null | undefined) {
+  incomingTone = choice || DEFAULT_RINGTONE
+}
+
+/** Pleasant built-in or custom ringtone, repeating while the phone rings. */
+function playIncomingPattern() {
+  if (mode !== 'incoming') return
+  if (isToneUrl(incomingTone)) {
+    if (!customAudio || customAudio.paused) {
+      customAudio = playCustomUrl(incomingTone, true)
+    }
+    return
+  }
+  const ctx = getCtx()
+  if (!ctx || ctx.state !== 'running') return
+  const pattern = TONE_PATTERNS[incomingTone] || TONE_PATTERNS[DEFAULT_RINGTONE]
+  playPattern(ctx, pattern, ctx.currentTime + 0.01)
 }
 
 /** Subtle soft ringback cadence for the caller while the receiver is ringing. */
@@ -97,7 +193,13 @@ export function startRingtone(nextMode: 'incoming' | 'ringback') {
     else if (mode === 'ringback') playRingbackPattern()
   }
   run()
-  ringTimer = window.setInterval(run, nextMode === 'incoming' ? 2000 : 3000)
+  const interval =
+    nextMode === 'incoming'
+      ? isToneUrl(incomingTone)
+        ? 4000
+        : (TONE_PATTERNS[incomingTone] || TONE_PATTERNS[DEFAULT_RINGTONE]).interval
+      : 3000
+  ringTimer = window.setInterval(run, interval)
   if (nextMode === 'incoming') {
     const vibrate = () => {
       try {
@@ -120,6 +222,27 @@ export function startRingtone(nextMode: 'incoming' | 'ringback') {
   }, 700)
 }
 
+/** Play the resolved message notification tone once (app open). */
+export function playMessageTone(choice: string | null | undefined) {
+  const tone = choice || DEFAULT_NOTIFICATION_TONE
+  if (isToneUrl(tone)) {
+    playCustomUrl(tone, false)
+    return
+  }
+  unlockAudio()
+  const pattern = TONE_PATTERNS[tone] || TONE_PATTERNS[DEFAULT_NOTIFICATION_TONE]
+  const ctx = getCtx()
+  if (!ctx) return
+  if (ctx.state === 'running') {
+    playPattern(ctx, pattern, ctx.currentTime + 0.01)
+  } else {
+    void ctx
+      .resume()
+      .then(() => playPattern(ctx, pattern, ctx.currentTime + 0.01))
+      .catch(() => undefined)
+  }
+}
+
 export function stopRingtone() {
   mode = 'none'
   if (ringTimer) {
@@ -133,6 +256,11 @@ export function stopRingtone() {
   if (resumeTimer) {
     window.clearInterval(resumeTimer)
     resumeTimer = null
+  }
+  if (customAudio) {
+    customAudio.pause()
+    customAudio.currentTime = 0
+    customAudio = null
   }
   try {
     navigator.vibrate?.(0)

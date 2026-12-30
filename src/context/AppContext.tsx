@@ -25,6 +25,7 @@ import type {
 } from '../lib/types'
 import { digitsOnly, isDuplicateKeyError, isExpired, isPersonalNote, normalizePhone } from '../lib/utils'
 import { useAuth } from './AuthContext'
+import { useTones } from './ToneContext'
 
 export interface ToastItem {
   id: string
@@ -112,6 +113,9 @@ function contactOrClause(term: string): string {
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const { profile, session } = useAuth()
+  const { playNotificationTone } = useTones()
+  const playNotificationToneRef = useRef(playNotificationTone)
+  playNotificationToneRef.current = playNotificationTone
   const me = profile?.id || session?.user.id || null
 
   const [summaries, setSummaries] = useState<ConversationSummary[]>([])
@@ -441,6 +445,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
           const msg = payload.new as Message
           const expired = isExpired(msg)
+          if (
+            payload.eventType === 'INSERT' &&
+            msg?.sender_id &&
+            msg.sender_id !== me &&
+            !expired &&
+            !msg.is_deleted &&
+            !msg.system_type
+          ) {
+            // App is open: play the user's resolved message notification tone.
+            playNotificationToneRef.current()
+          }
           if (
             payload.eventType === 'INSERT' &&
             msg?.sender_id &&
